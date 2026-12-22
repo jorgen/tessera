@@ -96,24 +96,32 @@ struct side_t
 
 const std::array<side_t, 4> sides = {{{&point_t::x, 0, 1}, {&point_t::x, tile_units, -1}, {&point_t::y, 0, 1}, {&point_t::y, tile_units, -1}}};
 
+ring_t cut_at(ring_t ring, const side_t &side)
+{
+  if (std::ranges::all_of(ring, [&](const point_t &p) { return side.holds(p); }))
+    return ring;
+  ring_t out;
+  const auto add = [&](const point_t &p)
+  {
+    if (out.empty() || out.back() != p)
+      out.push_back(p);
+  };
+  for (std::size_t i = 0; i < ring.size(); ++i)
+  {
+    const auto &a = ring[i];
+    const auto &b = ring[i + 1 == ring.size() ? 0 : i + 1];
+    if (side.holds(a))
+      add(a);
+    if (side.holds(a) != side.holds(b))
+      add(side.cross(a, b));
+  }
+  return out;
+}
+
 ring_t cut_ring(ring_t ring)
 {
   for (const auto &side : sides)
-  {
-    if (std::ranges::all_of(ring, [&](const point_t &p) { return side.holds(p); }))
-      continue;
-    ring_t out;
-    for (std::size_t i = 0; i < ring.size(); ++i)
-    {
-      const auto &a = ring[i];
-      const auto &b = ring[i + 1 == ring.size() ? 0 : i + 1];
-      if (side.holds(a))
-        out.push_back(a);
-      if (side.holds(a) != side.holds(b))
-        out.push_back(side.cross(a, b));
-    }
-    ring = std::move(out);
-  }
+    ring = cut_at(std::move(ring), side);
   return ring;
 }
 
@@ -172,9 +180,71 @@ struct builder_t
   std::vector<std::vector<gpu::line_segment_t>> lines;
   mapbox::detail::Earcut<std::uint32_t> earcut;
 
-  void add_polygon(std::size_t shape, const std::vector<ring_t> &rings)
+  // Whether the triangles have the area of the rings, but for a thousandth of the box they are in.
+  [[nodiscard]] bool covered(const std::vector<ring_t> &rings, double box) const
   {
-    earcut(rings);
+    double wanted = 0;
+    std::vector<point_t> points;
+    for (const auto &ring : rings)
+    {
+      const double area = std::abs(double(mvt::signed_area(ring)));
+      wanted += &ring == &rings.front() ? area : -area;
+      points.insert(points.end(), ring.begin(), ring.end());
+    }
+    double got = 0;
+    for (std::size_t i = 0; i + 2 < earcut.indices.size(); i += 3)
+    {
+      const auto &a = points[earcut.indices[i]];
+      const auto &b = points[earcut.indices[i + 1]];
+      const auto &c = points[earcut.indices[i + 2]];
+      got += std::abs(double(b.x - a.x) * (c.y - a.y) - double(c.x - a.x) * (b.y - a.y));
+    }
+    // Both are twice the area.
+    return std::abs(got - wanted) <= box * 0.002;
+  }
+
+  // The time earcut takes grows with the square of the points or worse, and one wood with its
+  // clearings can be 170 000 points in 28 000 rings: minutes. So a large polygon is halved until its
+  // parts are small. It can also fail on a ring that touches itself, as one does along a cut, and
+  // leave most of it out without saying so. So what the triangles cover is compared with what the
+  // rings do, and a part that is wrong is halved too, somewhere else than before. `low` and `high` are the box that this part of it is in.
+  void add_polygon(std::size_t shape, const std::vector<ring_t> &rings, point_t low = {0, 0}, point_t high = {tile_units, tile_units})
+  {
+    constexpr std::size_t most_points = 1500;
+    constexpr std::int32_t least_side = 32;
+    std::size_t points = 0;
+    for (const auto &ring : rings)
+      points += ring.size();
+    const bool few = points <= most_points;
+    if (few)
+      earcut(rings);
+    const bool wide = high.x - low.x >= high.y - low.y;
+    const auto axis = wide ? &point_t::x : &point_t::y;
+    const bool divides = high.*axis - low.*axis > least_side;
+    if (divides && (!few || !covered(rings, double(high.x - low.x) * (high.y - low.y))))
+    {
+      const std::int32_t middle = (low.*axis + high.*axis) / 2;
+      for (const int in : {-1, 1})
+      {
+        std::vector<ring_t> half;
+        for (const auto &ring : rings)
+        {
+          auto cut = cut_at(ring, {axis, middle, in});
+          if (cut.size() >= 3 && mvt::signed_area(cut) != 0)
+            half.push_back(std::move(cut));
+          else if (&ring == &rings.front())
+            break; // nothing of the outer ring, so nothing of its holes
+        }
+        auto from = low;
+        auto to = high;
+        (in > 0 ? from : to).*axis = middle;
+        if (!half.empty())
+          add_polygon(shape, half, from, to);
+      }
+      return;
+    }
+    if (!few)
+      earcut(rings);
     const auto base = std::uint32_t(mesh.vertices.size());
     for (const auto &ring : rings)
     {

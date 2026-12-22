@@ -74,6 +74,26 @@ TEST_CASE("geometry: a polygon with a hole, and what is outside the tile")
   }
 }
 
+TEST_CASE("geometry: a wood with 22500 clearings takes no minutes")
+{
+  // Holes across the lines it is halved at, and more than earcut can take in one piece: before it was
+  // halved, a tile like this kept a thread for minutes.
+  std::vector<writer::part_t> rings = {{{0, 0}, {4050, 0}, {4050, 4050}, {0, 4050}}};
+  for (int y = 0; y < 150; ++y)
+  {
+    for (int x = 0; x < 150; ++x)
+    {
+      const int left = 5 + x * 27;
+      const int top = 5 + y * 27;
+      rings.push_back({{left, top}, {left, top + 13}, {left + 13, top + 13}, {left + 13, top}});
+    }
+  }
+  writer::layer_t water{.name = "water"};
+  water.add(3, rings);
+  const auto mesh = build({water});
+  CHECK(area_of(mesh, 0) == doctest::Approx(8.0 * (4050.0 * 4050 - 22500.0 * 13 * 13)));
+}
+
 TEST_CASE("geometry: lines are cut at the sides and chosen by their tags")
 {
   using layer_t = writer::layer_t;
