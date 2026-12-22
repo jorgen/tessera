@@ -1,0 +1,7 @@
+3rdparty/
+build*/
+cmake-build-*/
+.idea
+.vs/
+.cache/
+*.swp

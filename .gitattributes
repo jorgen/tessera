@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.mvt binary
+*.patch text eol=lf
+*.png binary

@@ -1,0 +1,71 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <string>
+
+#include <vio/event_loop.h>
+#include <vio/task.h>
+
+#include "tessera/gpu/gpu.h"
+#include "tessera/source.h"
+#include "tessera/style.h"
+#include "tessera/view.h"
+
+namespace tessera
+{
+struct map_config_t
+{
+  style_t style = shortbread_light();
+  int loads_most = 6;
+  // Tiles that are not shown are kept until the ones there are take this much of the GPU's memory.
+  std::uint64_t gpu_bytes = 256u << 20;
+  // How much is sent to the GPU in one frame, so that many tiles arriving at once are some frames
+  // rather than one long one. At least one tile is.
+  std::uint64_t upload_bytes = 8u << 20;
+};
+
+struct frame_t
+{
+  std::size_t wanted = 0;  // tiles the view shows
+  std::size_t missing = 0; // of those, how many are not here yet
+  std::size_t tiles = 0;   // drawn, in the place of the missing ones too
+  std::size_t draws = 0;
+  std::size_t labels = 0;
+  std::size_t kept = 0; // tiles on the GPU
+  std::uint64_t gpu_bytes = 0;
+  std::uint32_t failed = 0; // loads so far that failed
+};
+
+// A map: it finds the tiles a view needs, loads them, and draws what it has. Used from the loop's
+// thread. The loop, the device and the source outlive it.
+class map_t
+{
+public:
+  static std::expected<std::unique_ptr<map_t>, std::string> create(vio::event_loop_t &loop, gpu::device_t &device, tile_source_t &source, map_config_t config = {});
+  // After close() has finished.
+  ~map_t();
+  map_t(const map_t &) = delete;
+  map_t &operator=(const map_t &) = delete;
+
+  // Draw `view` into `target`, which is view.size large, with the tiles there are, and start
+  // loading those that are missing. on_change says when it is worth drawing again.
+  [[nodiscard]] std::expected<frame_t, std::string> render(gpu::target_t target, const view_t &view);
+  // Called when a tile has arrived: the last picture is out of date.
+  void on_change(std::function<void()> changed);
+
+  // Another look. Tiles are kept where same_tiles() says they can be.
+  void set_style(style_t style);
+
+  // Stop loading, and wait for what cannot be stopped. Before the map goes.
+  [[nodiscard]] vio::task_t<void> close();
+
+private:
+  map_t();
+  struct impl_t;
+  std::unique_ptr<impl_t> _impl;
+};
+} // namespace tessera

@@ -1,0 +1,43 @@
+# tessera
+
+Downloads OpenStreetMap vector tiles and draws a map from them on the GPU. "tessera" is a working
+name.
+
+![The viewer over Oslo, turned](docs/viewer.png)
+
+```bash
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+./build/tessera_viewer 59.9115 10.7450 13.5
+./build/tessera_snapshot oslo.ppm 59.9115 10.7450 14 1200 900
+```
+
+On Windows run `vcvars64.bat` first. Go and, on Windows, NASM have to be on `PATH`, for vio's
+BoringSSL. Everything else is fetched by [cmake-dep](https://github.com/jorgen/cmake-dep).
+
+In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
+
+## What is in it
+
+| | |
+|---|---|
+| `tessera/gpu/gpu.h` | The GPU as the map sees it: buffers, textures, targets and a list of draws. `gpu/vulkan.h` is the one implementation. |
+| `tessera/quadtree.h` | Which tiles a view needs, and what stands in for one that has not come. |
+| `tessera/source.h` | Tiles over HTTPS on [vio](https://github.com/jorgen/vio), with a cache on disk. |
+| `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread. |
+| `tessera/style.h` | What is drawn and how, as data. A light and a dark look for the Shortbread schema. |
+| `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType, and which of them there is room for. |
+| `tessera/map.h` | All of it together: `map->render(target, view)`. |
+
+The library needs vio and no window. [vui](https://github.com/jorgen/vui) is only used by the
+viewer, which lends vui its Vulkan device and shows the map as a texture.
+
+## The tiles
+
+They come from OpenStreetMap's own server unless told otherwise. Its
+[policy](https://operations.osmfoundation.org/policies/vector/) asks that a program shows
+"© OpenStreetMap contributors", says what it is, keeps what it has fetched, and does not download
+in bulk. The viewer shows the first and the cache does the third. For the second, set
+`TESSERA_APPLICATION` (`http_source_config_t::application`), which is sent as `X-Requested-With`;
+it is empty by default, and vio's `User-Agent` is always `vio-http/0.1`. `TESSERA_TILES` takes
+another URL with `{z}`, `{x}` and `{y}` in it; the styles expect the Shortbread schema.
