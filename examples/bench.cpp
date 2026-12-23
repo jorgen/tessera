@@ -258,7 +258,7 @@ struct built_t
 
 void measure_build(const tiles_t &tiles)
 {
-  const auto style = tessera::shortbread_light();
+  const auto style = tessera::map_config_t().style;
   std::map<int, std::vector<built_t>> by_zoom;
   std::uint64_t hash = 0xcbf29ce484222325;
   for (const auto &[id, bytes] : tiles)
@@ -562,7 +562,7 @@ vio::task_t<void> measure_travel(vio::event_loop_t &loop, gpu::device_t &device,
 
 void measure_memory(gpu::device_t &device, const tiles_t &tiles)
 {
-  const auto style = tessera::shortbread_light();
+  const auto style = tessera::map_config_t().style;
   const auto before = device.stats();
   std::vector<gpu::buffer_t> buffers;
   for (const auto &[id, bytes] : tiles)

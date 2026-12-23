@@ -1,6 +1,7 @@
 #include "shore.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -31,10 +32,34 @@ void each_cell(float left, float top, float right, float bottom, Function &&func
       function(std::size_t(y) * cells + std::size_t(x));
   }
 }
+
+// The cells round one, as far as anything is looked for, the nearest first.
+struct step_t
+{
+  int x, y;
+  float least; // no point of the one is nearer to a point of the other
+};
+constexpr int cells_out = int(shore_most) / cell_units + 1;
+
+std::array<step_t, std::size_t(2 * cells_out + 1) * std::size_t(2 * cells_out + 1)> make_steps()
+{
+  std::array<step_t, std::size_t(2 * cells_out + 1) * std::size_t(2 * cells_out + 1)> out{};
+  auto *to = out.data();
+  for (int y = -cells_out; y <= cells_out; ++y)
+  {
+    for (int x = -cells_out; x <= cells_out; ++x)
+      *to++ = {x, y, float(cell_units) * std::hypot(float(std::max(std::abs(x) - 1, 0)), float(std::max(std::abs(y) - 1, 0)))};
+  }
+  std::ranges::stable_sort(out, {}, &step_t::least);
+  return out;
+}
 } // namespace
 
 void measure_shores(std::span<gpu::line_segment_t> segments)
 {
+  if (segments.empty())
+    return;
+  static const auto nearby = make_steps();
   // The segments by the cells of a grid their boxes touch, in one list: where each cell's begin, and
   // then all of them.
   std::vector<std::uint32_t> begins(std::size_t(cells) * cells + 1);
@@ -77,31 +102,44 @@ void measure_shores(std::span<gpu::line_segment_t> segments)
       const float part = (float(step) + 0.5f) / float(steps);
       const float x = float(s.x0) + dx * part;
       const float y = float(s.y0) + dy * part;
-      const float far = s.along;
-      // What is ahead is within this box: half of a square on the side that is looked at.
-      each_cell(x + std::min(in_x * far, 0.0f) - std::abs(in_y) * far, y + std::min(in_y * far, 0.0f) - std::abs(in_x) * far, x + std::max(in_x * far, 0.0f) + std::abs(in_y) * far,
-                y + std::max(in_y * far, 0.0f) + std::abs(in_x) * far,
-                [&](std::size_t cell)
-                {
-                  for (auto at = begins[cell]; at < begins[cell + 1]; ++at)
-                  {
-                    const auto &o = segments[held[at]];
-                    const float ox = float(o.x1 - o.x0);
-                    const float oy = float(o.y1 - o.y0);
-                    // The other shore faces this one; the same one round a bend mostly does not.
-                    if (ox * dx + oy * dy > 0)
-                      continue;
-                    const float squared = ox * ox + oy * oy;
-                    const float nearest = squared > 0 ? std::clamp(((x - float(o.x0)) * ox + (y - float(o.y0)) * oy) / squared, 0.0f, 1.0f) : 0.0f;
-                    const float to_x = float(o.x0) + ox * nearest - x;
-                    const float to_y = float(o.y0) + oy * nearest - y;
-                    const float ahead = to_x * in_x + to_y * in_y;
-                    const float distance = to_x * to_x + to_y * to_y;
-                    // Within 60 degrees of straight ahead.
-                    if (ahead > 0 && distance < s.along * s.along && 4 * ahead * ahead > distance)
-                      s.along = std::sqrt(distance);
-                  }
-                });
+      const int column = cell_of(x);
+      const int line = cell_of(y);
+      for (const auto &[right, down, least] : nearby)
+      {
+        if (least >= s.along)
+          break;
+        const int cell_x = column + right;
+        const int cell_y = line + down;
+        if (cell_x < 0 || cell_y < 0 || cell_x >= cells || cell_y >= cells)
+          continue;
+        // A cell none of which is within 60 degrees of straight ahead, going by the circle round it.
+        constexpr float around = float(cell_units) * 0.7072f + 1;
+        const float mid_x = (float(cell_x) + 0.5f) * float(cell_units) - x;
+        const float mid_y = (float(cell_y) + 0.5f) * float(cell_units) - y;
+        const float forward = mid_x * in_x + mid_y * in_y;
+        const float aside = std::abs(mid_x * in_y - mid_y * in_x);
+        if (forward < -around || aside * 0.5f - forward * 0.8660f > around)
+          continue;
+        const auto cell = std::size_t(cell_y) * cells + std::size_t(cell_x);
+        for (auto at = begins[cell]; at < begins[cell + 1]; ++at)
+        {
+          const auto &o = segments[held[at]];
+          const float ox = float(o.x1 - o.x0);
+          const float oy = float(o.y1 - o.y0);
+          // The other shore faces this one; the same one round a bend mostly does not.
+          if (ox * dx + oy * dy > 0)
+            continue;
+          const float squared = ox * ox + oy * oy;
+          const float nearest = squared > 0 ? std::clamp(((x - float(o.x0)) * ox + (y - float(o.y0)) * oy) / squared, 0.0f, 1.0f) : 0.0f;
+          const float to_x = float(o.x0) + ox * nearest - x;
+          const float to_y = float(o.y0) + oy * nearest - y;
+          const float ahead = to_x * in_x + to_y * in_y;
+          const float distance = to_x * to_x + to_y * to_y;
+          // Within 60 degrees of straight ahead.
+          if (ahead > 0 && distance < s.along * s.along && 4 * ahead * ahead > distance)
+            s.along = std::sqrt(distance);
+        }
+      }
     }
   }
 

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <coroutine>
 #include <deque>
+#include <format>
 #include <optional>
 #include <thread>
 #include <unordered_map>
@@ -89,6 +90,7 @@ struct map_t::impl_t
   std::unordered_set<tile_id_t> busy;
   std::unordered_map<tile_id_t, int> failures;
   std::uint32_t failed = 0;
+  std::string failure;
   std::uint32_t made = 0;
   // Goes up with every style that needs other tiles: what was asked for before is dropped.
   std::uint32_t epoch = 0;
@@ -124,12 +126,15 @@ struct map_t::impl_t
     const auto mine = epoch;
     const auto look = style;
     std::shared_ptr<tile_mesh_t> mesh;
+    std::string why;
     auto bytes = co_await source.fetch(id, &cancel);
     if (bytes && !closing)
     {
       const auto data = std::make_shared<const std::vector<std::byte>>(std::move(*bytes));
 #if defined(__EMSCRIPTEN__)
       mesh = co_await workers.build(data, look);
+      if (!mesh)
+        why = "a tile that cannot be read";
 #else
       std::vector<std::function<std::expected<std::shared_ptr<tile_mesh_t>, vio::error_t>()>> work;
       work.emplace_back(
@@ -143,7 +148,13 @@ struct map_t::impl_t
       auto built = co_await vio::schedule_work<std::shared_ptr<tile_mesh_t>>(loop, pool, std::move(work));
       if (built.front())
         mesh = std::move(*built.front());
+      else
+        why = built.front().error().msg;
 #endif
+    }
+    else if (!bytes)
+    {
+      why = bytes.error().msg;
     }
     --loading;
     // For another style too: its tiles could not be asked for while these were on their way.
@@ -161,6 +172,7 @@ struct map_t::impl_t
       else
       {
         ++failed;
+        failure = std::format("{}/{}/{}: {}", id.z, id.x, id.y, why);
         // Asked for again after a while, longer each time.
         const int times = std::min(failures[id]++, 6);
         (void)co_await vio::sleep(loop, std::chrono::seconds(1 << times), &cancel);
@@ -478,6 +490,11 @@ std::expected<std::unique_ptr<map_t>, std::string> map_t::create(vio::event_loop
 std::expected<frame_t, std::string> map_t::render(gpu::target_t target, const view_t &view)
 {
   return _impl->render(target, view);
+}
+
+const std::string &map_t::last_failure() const noexcept
+{
+  return _impl->failure;
 }
 
 void map_t::on_change(std::function<void()> changed)

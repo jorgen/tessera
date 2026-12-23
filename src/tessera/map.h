@@ -70,6 +70,9 @@ public:
   // Called when a tile has arrived: the last picture is out of date.
   void on_change(std::function<void()> changed);
 
+  // Which tile failed to load last, and why; empty if none has. It is asked for again after a while.
+  [[nodiscard]] const std::string &last_failure() const noexcept;
+
   // Another look. Tiles are kept where same_tiles() says they can be.
   void set_style(style_t style);
 

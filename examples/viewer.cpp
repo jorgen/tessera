@@ -471,6 +471,8 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   }
   co_await (*map)->close();
   std::println("{} frames; the last had {} tiles, {} draws, {} labels, {} missing; {} loads failed", frames, last.tiles, last.draws, last.labels, last.missing, last.failed);
+  if (const auto &why = (*map)->last_failure(); !why.empty())
+    std::println(stderr, "the last to fail was {}", why);
   // Any other renderer would have shown an empty box.
   co_return ours &&last.tiles > 0 ? 0 : 1;
 }

@@ -189,6 +189,7 @@ TEST_CASE("map: a load that fails is tried again")
              map.on_change([&] { ++changes; });
              const auto frame = co_await settle(loop, map, target, {.zoom = 0, .size = {512, 512}});
              CHECK(frame.failed == 1);
+             CHECK_FALSE(map.last_failure().empty());
              CHECK(source.asked[{0, 0, 0}] == 2);
              CHECK(changes == 1);
            });
