@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>How tessera draws a map</title>
+<meta name="claude:search" content="An illustrated report on how the tessera map viewer works, from start-up to pixels: choosing tiles, cutting shapes into triangles, drawing lines and letters by distance, placing names and painting in layers. Mostly pictures, made from the renderer's own data. Drag a handle to compare the triangles with the finished map.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1c25);--ink:light-dark(#1d2a33,#e8eff3);--soft:light-dark(#566570,#a4b4bf);--sea:light-dark(#a9cfe4,#1d4a63);--seaink:light-dark(#10242f,#eef6fa);--hot:light-dark(#c4421f,#ff9468);--box:light-dark(#eaf3f8,#182b37);--wood:light-dark(#d3e6c0,#2c4a33)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Overpass,"Segoe UI",sans-serif;overflow-x:clip}
+section,header{padding:clamp(32px,5vw,68px) max(16px,calc((100vw - 1180px)/2))}
+.sea{background:var(--sea);color:var(--seaink)}
+h1,h2{font-weight:800;line-height:1.05;margin:0 0 14px;text-wrap:balance}h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(28px,3.6vw,40px)}
+p{margin:0 0 20px;max-width:62ch}figure{margin:0}figcaption{font-size:15px;padding-top:8px;color:var(--soft)}.sea figcaption{color:inherit}
+img,svg{display:block;width:100%;height:auto}figure>img,.cmp,.pic{border-radius:6px;overflow:hidden}
+.two,.three{display:grid;gap:24px;align-items:start}.two{grid-template-columns:repeat(2,minmax(0,1fr))}.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.scroll{overflow-x:auto}.scroll svg{min-width:680px}
+svg text{font-family:Overpass,"Segoe UI",sans-serif;fill:currentColor}
+.cmp{position:relative;touch-action:pan-y}.cmp img+img{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+.cmp i{position:absolute;top:0;bottom:0;left:var(--x);width:4px;margin-left:-2px;background:#c4421f;pointer-events:none}
+.cmp i::after{content:"";position:absolute;top:50%;left:50%;width:44px;height:44px;margin:-22px;border-radius:50%;background:#c4421f;border:4px solid #fff}
+.cmp input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}.cmp:focus-within{outline:3px solid var(--hot);outline-offset:3px}
+.pair{max-width:820px}.nums{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;margin:22px 0 0}.nums b{display:block;font-size:clamp(24px,3.4vw,38px);line-height:1.1;font-weight:800}.nums span{font-size:15px}
+.pic{position:relative}.pic svg{position:absolute;inset:0;height:100%}
+table{border-collapse:collapse;width:100%;max-width:760px}td{padding:9px 12px 9px 0;border-bottom:1px solid var(--sea);vertical-align:top}code{font-size:15px;overflow-wrap:anywhere}
+@media(max-width:700px){.two,.three:not(.keep,.tri){grid-template-columns:minmax(0,1fr)}.tri{gap:12px}.keep,.two.pair{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.nums{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+
+<header class="sea">
+<h1>How tessera draws a map</h1>
+<p>A map is triangles, lines and letters. Drag the handle: on the left is what we hand the GPU, on the right what it draws.</p>
+<div class="cmp" id="cmp" style="--x:50%"><img src="hero_map.jpg" width="1800" height="1000" alt="Finished map of the Oslo harbour"><img src="hero_wire.jpg" width="1800" height="1000" alt="The same view as bare triangles and line pieces"><i></i><input id="split" type="range" min="0" max="100" value="50" aria-label="Compare triangles with the finished map"></div>
+<div class="nums"><div><b>10,062</b><span>triangles</span></div><div><b>14,660</b><span>line pieces</span></div><div><b>634</b><span>letter boxes</span></div><div><b>93</b><span>draw calls</span></div><div><b>0.4 ms</b><span>of our time per frame</span></div></div>
+</header>
+
+<section>
+<h2>Start: one GPU, shared</h2>
+<p>tessera opens the GPU and lends it to vui. So the map and the buttons live on the same device, and no picture is ever copied back to main memory.</p>
+<figure><div class="scroll"><svg viewBox="0 0 980 250" role="img" aria-label="Start-up order: display, GPU device, map, window, then the first frame">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="var(--box)" stroke="currentColor" stroke-width="1.5"><rect x="10" y="30" width="150" height="70" rx="6"/><rect x="215" y="30" width="150" height="70" rx="6" fill="var(--sea)" stroke="var(--hot)" stroke-width="3"/><rect x="420" y="30" width="150" height="70" rx="6"/><rect x="625" y="30" width="150" height="70" rx="6"/><rect x="830" y="30" width="140" height="70" rx="6"/></g>
+<g text-anchor="middle" font-size="17" font-weight="600"><text x="85" y="60">Display</text><text x="290" y="60">GPU device</text><text x="495" y="60">Map</text><text x="700" y="60">Window</text><text x="900" y="60">First frame</text></g>
+<g text-anchor="middle" font-size="14"><text x="85" y="82">vui</text><text x="290" y="82">tessera, Vulkan</text><text x="495" y="82">fonts, tile source</text><text x="700" y="82">vui</text><text x="900" y="82">no tiles yet</text></g>
+<g stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#a)"><path d="M160 65H211"/><path d="M365 65H416"/><path d="M570 65H621"/><path d="M775 65H826"/></g>
+<path d="M290 100V165H700V106" fill="none" stroke="var(--hot)" stroke-width="3" marker-end="url(#a)"/><text x="495" y="190" text-anchor="middle" font-size="16" fill="var(--hot)" style="fill:var(--hot)">lends the device</text>
+</svg></div></figure>
+</section>
+
+<section class="sea">
+<h2>Pick the tiles</h2>
+<p>The world is a square. Cut it in four, throw away what you cannot see, and cut again until the pieces are the right size.</p>
+<div class="two"><figure><div class="pic"><img src="world.jpg" width="900" height="900" alt="World map"><svg id="cover" viewBox="0 0 900 900" role="img" aria-label="The world cut in four, four times, down to the six tiles a turned view needs"></svg></div><figcaption>A window turned by 28° (red) needs these six tiles.</figcaption></figure>
+<figure><div class="pic"><img src="standin.jpg" width="900" height="700" alt="Map of Oslo with two of four tiles missing"><svg id="stand" viewBox="0 0 900 700" role="img" aria-label="Two missing tiles outlined, filled by a coarser tile"></svg></div><figcaption>Two tiles have not come (red). Their parent fills in: the streets are there, the buildings are not. With no parent either, you see bare ground.</figcaption></figure></div>
+</section>
+
+<section>
+<h2>A tile's trip</h2>
+<p>The loop never waits. Slow work goes elsewhere and comes back. This is one real tile, in the middle of Oslo.</p>
+<figure><div class="scroll"><svg viewBox="0 0 1000 380" role="img" aria-label="A tile goes from the main loop to disk or network, to a worker thread, back to the loop and on to the GPU">
+<g fill="var(--box)"><rect x="0" y="0" width="1000" height="86"/><rect x="0" y="98" width="1000" height="86"/><rect x="0" y="196" width="1000" height="86"/><rect x="0" y="294" width="1000" height="86"/></g>
+<g font-size="15" font-weight="600"><text x="14" y="48">Main loop</text><text x="14" y="146">Disk, network</text><text x="14" y="244">Worker thread</text><text x="14" y="342">GPU</text></g>
+<g fill="var(--sea)" stroke="currentColor" stroke-width="1.5"><rect x="150" y="18" width="120" height="50" rx="6"/><rect x="260" y="116" width="170" height="50" rx="6"/><rect x="440" y="214" width="230" height="50" rx="6" fill="var(--wood)"/><rect x="690" y="18" width="130" height="50" rx="6"/><rect x="800" y="312" width="180" height="50" rx="6"/></g>
+<g text-anchor="middle" font-size="15" fill="var(--seaink)"><text x="210" y="48">Ask for a tile</text><text x="345" y="146">Fetch or find it</text><text x="555" y="244">Read, cut, make triangles</text><text x="755" y="48">Next frame</text><text x="890" y="342">Three buffers</text></g>
+<g fill="none" stroke="var(--hot)" stroke-width="3"><path d="M210 68V141H256" marker-end="url(#a)"/><path d="M345 166V239H436" marker-end="url(#a)"/><path d="M670 239H755V72" marker-end="url(#a)"/><path d="M820 43H890V308" marker-end="url(#a)"/></g>
+<g font-size="17" font-weight="800" style="fill:var(--hot)"><text x="356" y="206" style="fill:var(--hot)">223 KB</text><text x="555" y="207" text-anchor="middle" style="fill:var(--hot)">8.7 ms</text><text x="880" y="206" text-anchor="end" style="fill:var(--hot)">489 KB</text></g>
+</svg></div><figcaption>Up to six tiles load at once, the nearest to the middle first.</figcaption></figure>
+</section>
+
+<section class="sea">
+<h2>Shapes become triangles</h2>
+<p>A GPU fills triangles and nothing else. So we clip off ears, one corner at a time, until the shape is gone. This is <em>ear cutting</em>.</p>
+<div class="three tri"><figure><svg id="b1" role="img" aria-label="19 corner points of a building with a yard"></svg><figcaption>The tile holds points.</figcaption></figure><figure><svg id="b2" role="img" aria-label="The building outline and its yard"></svg><figcaption>They make rings. The inner ring is a yard, so a hole.</figcaption></figure><figure><svg id="b3" role="img" aria-label="The building cut into 19 triangles"></svg><figcaption>19 points give 19 triangles. None covers the yard.</figcaption></figure></div>
+<figure style="margin-top:28px"><img src="close_wire.jpg" width="1400" height="800" alt="Oslo city blocks as triangles"><figcaption>City blocks, as the GPU gets them.</figcaption></figure>
+</section>
+
+<section>
+<h2>Big shapes are halved first</h2>
+<div class="two"><figure><img src="wood.jpg" width="1400" height="1400" alt="One wood split into 403 boxes"></figure><div>
+<p>This is one wood. Whole, a shape like it took minutes to cut.</p><p>So we halve it until no piece has more than 1,500 points. That gives 403 pieces and 216,063 triangles, and the whole tile now takes about 1.5 seconds.</p><p>Then we check each piece: do the triangles cover as much ground as the shape? If not, we halve it again. The knots of tiny boxes are where that happened, or where points crowd.</p></div></div>
+</section>
+
+<section class="sea">
+<h2>Lines are drawn by distance</h2>
+<p>We lay a loose box, two triangles, over every piece of road. Then each pixel asks: how far am I from the middle?</p>
+<div class="two"><figure><img src="line_field.jpg" width="936" height="520" alt="Two boxes over a bent line, shaded by distance"><figcaption>Dark is near. Round ends overlap, so bends join by themselves.</figcaption></figure><figure><img src="line_pixels.jpg" width="936" height="520" alt="The same line as pixels with soft edges"><figcaption>Near enough: paint. On the edge: paint a little. That makes it smooth.</figcaption></figure></div>
+<p style="margin:22px 0 0">Width is one number, set at draw time. Zoom in and the road grows, yet the tile stays as it was.</p>
+</section>
+
+<section>
+<h2>Letters use the same trick</h2>
+<figure style="background:#000;border-radius:6px;padding:10px"><img src="atlas.png" alt="Letters stored as blurred distance pictures" style="border-radius:0"></figure>
+<p style="margin-top:10px">Each letter is stored once, as distances. That one small picture serves every size and every angle.</p>
+<div class="two pair"><figure><img src="g_field.png" width="504" height="658" alt="The letter g as a 36 by 47 grid of distances" style="image-rendering:pixelated"><figcaption>Stored: 36 × 47 dots. Bright is inside.</figcaption></figure><figure><img src="g_final.png" width="504" height="658" alt="The same letter drawn sharp with a white outline"><figcaption>Drawn: cut at the edge for ink, and a little further out for the white rim.</figcaption></figure></div>
+</section>
+
+<section class="sea">
+<h2>Names fight for room</h2>
+<p>Big places go first. Each name takes its space, and one that would touch another is dropped. Here 87 got room and 38 did not.</p>
+<figure><div class="pic"><img src="labels_map.jpg" width="1200" height="700" alt="Oslo with names"><svg id="labels" viewBox="0 0 1200 700" role="img" aria-label="Boxes round placed names, and red boxes for dropped ones"></svg></div><figcaption>Blue boxes are taken. Red ones came too late. Along a street, each letter has its own box.</figcaption></figure>
+</section>
+
+<section>
+<h2>Put it in place</h2>
+<p>Every tile is drawn on its own grid. One small matrix turns, scales and moves it. Move the map and the triangles stay as they are. Only the matrix changes.</p>
+<figure><div class="scroll"><svg viewBox="0 0 980 300" role="img" aria-label="A tile grid of 8192 units is turned, scaled and moved into the window">
+<g stroke="currentColor" fill="var(--wood)" stroke-width="1.5"><rect x="40" y="40" width="200" height="200"/></g><g stroke="currentColor" stroke-width=".7" opacity=".6"><path d="M90 40V240M140 40V240M190 40V240M40 90H240M40 140H240M40 190H240"/></g>
+<path d="M70 210L150 150L215 70" fill="none" stroke="var(--hot)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="40" y="30" font-size="15">0, 0</text><text x="240" y="262" font-size="15" text-anchor="end">8192, 8192</text>
+<path d="M280 140H420" stroke="currentColor" stroke-width="2" marker-end="url(#a)"/><text x="350" y="125" text-anchor="middle" font-size="16" font-weight="600">turn, scale, move</text><text x="350" y="166" text-anchor="middle" font-size="14">worked out on the CPU,</text><text x="350" y="185" text-anchor="middle" font-size="14">to many digits</text>
+<clipPath id="w"><rect x="470" y="30" width="470" height="240"/></clipPath><rect x="470" y="30" width="470" height="240" fill="var(--box)"/>
+<g clip-path="url(#w)"><g transform="translate(640 -10) rotate(24) scale(1.15)"><rect width="200" height="200" fill="var(--wood)" stroke="currentColor" stroke-width="1.3"/><g stroke="currentColor" stroke-width=".6" opacity=".6"><path d="M50 0V200M100 0V200M150 0V200M0 50H200M0 100H200M0 150H200"/></g><path d="M30 170L110 110L175 30" fill="none" stroke="var(--hot)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+<rect x="470" y="30" width="470" height="240" fill="none" stroke="currentColor" stroke-width="3"/><text x="482" y="258" font-size="15">your window</text></svg></div></figure>
+</section>
+
+<section class="sea">
+<h2>Paint from the ground up</h2>
+<p>Later paint covers earlier paint. All tiles get one layer before any gets the next, so roads meet cleanly where tiles do.</p>
+<div class="three keep"><figure><img src="stage1.jpg" width="640" height="640" alt="Ground only"><figcaption>Ground</figcaption></figure><figure><img src="stage2.jpg" width="640" height="640" alt="Water added"><figcaption>Water</figcaption></figure><figure><img src="stage3.jpg" width="640" height="640" alt="Dark road edges added"><figcaption>Tunnels, then road edges</figcaption></figure><figure><img src="stage4.jpg" width="640" height="640" alt="Road surfaces added"><figcaption>Roads, a bit narrower</figcaption></figure><figure><img src="stage5.jpg" width="640" height="640" alt="Buildings added"><figcaption>Buildings, bridges</figcaption></figure><figure><img src="stage6.jpg" width="640" height="640" alt="Names added"><figcaption>Names</figcaption></figure></div>
+<div class="two" style="margin-top:28px;align-items:center"><figure><img src="dark.jpg" width="640" height="640" alt="The same view in dark colours"></figure><div><h2>Same triangles, new paint</h2><p>Colour is not in the tile. Switch to dark and nothing is loaded or cut again.</p></div></div>
+</section>
+
+<section>
+<h2>Onto the screen</h2>
+<figure><div class="scroll"><svg viewBox="0 0 980 230" role="img" aria-label="Draw list to four-sample picture to plain picture to vui to screen">
+<g fill="var(--box)" stroke="currentColor" stroke-width="1.5"><rect x="10" y="40" width="130" height="110" rx="6"/><rect x="215" y="40" width="130" height="110"/><rect x="420" y="40" width="130" height="110"/><rect x="625" y="40" width="130" height="110" rx="6"/><rect x="830" y="30" width="140" height="120" rx="8"/></g>
+<g fill="var(--hot)"><rect x="30" y="60" width="60" height="8"/><rect x="30" y="80" width="90" height="8"/><rect x="30" y="100" width="75" height="8"/><rect x="30" y="120" width="50" height="8"/></g>
+<g stroke="currentColor" stroke-width=".8"><path d="M280 40V150M215 95H345"/></g><g fill="var(--hot)"><circle cx="240" cy="55" r="5"/><circle cx="268" cy="66" r="5"/><circle cx="228" cy="78" r="5"/><circle cx="256" cy="86" r="5"/><circle cx="305" cy="110" r="5"/><circle cx="293" cy="133" r="5"/></g><g fill="none" stroke="currentColor"><circle cx="305" cy="55" r="5"/><circle cx="333" cy="66" r="5"/><circle cx="293" cy="78" r="5"/><circle cx="321" cy="86" r="5"/><circle cx="240" cy="110" r="5"/><circle cx="268" cy="121" r="5"/><circle cx="228" cy="133" r="5"/><circle cx="256" cy="141" r="5"/><circle cx="333" cy="121" r="5"/><circle cx="321" cy="141" r="5"/></g>
+<image href="stage6.jpg" x="421" y="41" width="128" height="108" preserveAspectRatio="xMidYMid slice"/><image href="stage6.jpg" x="838" y="38" width="124" height="104" preserveAspectRatio="xMidYMid slice"/>
+<g fill="#383842"><rect x="843" y="43" width="22" height="10" rx="2"/><rect x="843" y="57" width="22" height="10" rx="2"/><rect x="642" y="58" width="42" height="18" rx="3"/><rect x="642" y="82" width="42" height="18" rx="3"/></g><rect x="696" y="58" width="44" height="70" fill="var(--sea)" stroke="currentColor"/>
+<g stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#a)"><path d="M145 95H209"/><path d="M350 95H414"/><path d="M555 95H619"/><path d="M760 95H824"/></g>
+<g text-anchor="middle" font-size="15" font-weight="600"><text x="75" y="178">List of draws</text><text x="280" y="178">4 samples a pixel</text><text x="485" y="178">One picture</text><text x="690" y="178">vui adds buttons</text><text x="900" y="178">Screen</text></g>
+<g text-anchor="middle" font-size="14"><text x="280" y="200">smooths triangle edges</text><text x="485" y="200">average of the four</text></g></svg></div></figure>
+<p style="margin-top:16px">We draw when you move or when a tile lands. Leave the map alone and the GPU rests.</p>
+<h2 style="margin-top:44px">Where to look</h2>
+<table><tr><td>Start, window, input</td><td><code>examples/viewer.cpp</code></td></tr><tr><td>Pick tiles, fill gaps</td><td><code>src/quadtree.cpp</code></td></tr><tr><td>Fetch and keep</td><td><code>src/source.cpp</code></td></tr><tr><td>Cut into triangles</td><td><code>src/geometry.cpp</code></td></tr><tr><td>Colours, widths, order</td><td><code>src/style.cpp</code></td></tr><tr><td>Letters, names</td><td><code>src/text.cpp</code>, <code>src/labels.cpp</code></td></tr><tr><td>The frame</td><td><code>src/map.cpp</code></td></tr><tr><td>The GPU</td><td><code>src/gpu_vulkan.cpp</code>, <code>src/shaders/map.slang</code></td></tr></table>
+<p style="margin:22px 0 0;font-size:15px;color:var(--soft)">The pictures come from tessera's own data. Times are from one PC with a Radeon RX 5700 XT. The time per frame is the CPU's; the GPU's was not measured. Map data © OpenStreetMap contributors.</p>
+</section>
+
+<script src="labels.js"></script>
+<script>{
+const $=i=>document.getElementById(i);
+$('split').addEventListener('input',e=>$('cmp').style.setProperty('--x',e.target.value+'%'));
+// The view and tiles, from cover().
+const view=[[.48204,.30741],[.56738,.26204],[.59573,.31537],[.5104,.36075]],tiles=[[8,4],[8,5],[9,4],[9,5],[7,4],[7,5]];
+let s='';const cut=new Set();
+for(const [x,y] of tiles)for(let z=0;z<4;z++)cut.add([z,x>>(4-z),y>>(4-z)].join());
+for(const c of cut){const [z,x,y]=c.split(',').map(Number),w=900/2**z;s+=`<path d="M${(x+.5)*w} ${y*w}v${w}M${x*w} ${(y+.5)*w}h${w}" stroke="#17405a" stroke-width="${4-z*.7}"/>`}
+for(const [x,y] of tiles)s+=`<rect x="${x*56.25}" y="${y*56.25}" width="56.25" height="56.25" fill="#f0956a" fill-opacity=".55" stroke="#17405a" stroke-width="1.5"/>`;
+$('cover').innerHTML=s+`<polygon points="${view.map(p=>p.map(v=>v*900)).join(' ')}" fill="none" stroke="#c4421f" stroke-width="5"/>`;
+$('stand').innerHTML=[[-65,458],[587.5,-194.5]].map(([x,y])=>`<rect x="${x}" y="${y}" width="652.6" height="652.6" fill="#c4421f" fill-opacity=".16" stroke="#c4421f" stroke-width="5"/>`).join('');
+const rings=[[[2655,3373],[2673,3384],[2747,3439],[2726,3468],[2680,3530],[2678,3531],[2679,3533],[2671,3535],[2671,3533],[2669,3534],[2585,3492],[2613,3444],[2609,3442],[2622,3415],[2628,3419]],[[2678,3408],[2630,3474],[2652,3489],[2699,3423]]],
+tri=[10,16,17,15,16,10,11,12,13,14,0,1,2,3,4,5,6,7,8,9,10,15,10,11,11,13,14,2,4,5,5,7,8,8,10,17,15,11,14,2,5,8,8,17,18,15,14,1,2,8,18,18,15,1,1,2,18],pts=rings.flat();
+const dots=pts.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="2.6" fill="var(--hot)"/>`).join(''),path=rings.map(r=>'M'+r.join('L')+'Z').join('');
+const hue=['#f0956a','#fbd38c','#d3e6c0','#e9e4ea','#f6b27c','#fdeeb2','#bcd8ab'];let t='';
+for(let i=0;i<tri.length;i+=3)t+=`<polygon points="${[0,1,2].map(k=>pts[tri[i+k]]).join(' ')}" fill="${hue[i/3%7]}" stroke="#10242f" stroke-width=".9" stroke-linejoin="round"/>`;
+[['b1',dots],['b2',`<path d="${path}" fill="var(--bg)" fill-rule="evenodd" stroke="currentColor" stroke-width="1.6"/>`+dots],['b3',t]].forEach(([i,h])=>{$(i).setAttribute('viewBox','2575 3363 182 182');$(i).innerHTML=h});
+$('labels').innerHTML=label_boxes.sort((a,b)=>b[4]-a[4]).map(([a,b,c,d,ok])=>`<rect x="${+a}" y="${+b}" width="${c-a}" height="${d-b}" fill="${ok?'#1769a0':'#d3261a'}" fill-opacity="${ok?.1:.13}" stroke="${ok?'#1769a0':'#d3261a'}" stroke-width="${ok?1:1.6}"/>`).join('');
+}</script></body></html>

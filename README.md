@@ -17,6 +17,10 @@ BoringSSL. Everything else is fetched by [cmake-dep](https://github.com/jorgen/c
 
 In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 
+## How it works
+
+`docs/how-it-draws/index.html` shows it in pictures, from start-up to the screen. Open it in a browser.
+
 ## What is in it
 
 | | |
