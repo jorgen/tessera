@@ -2,8 +2,7 @@
 
 **[See it in your browser: tessera.limilind.com](https://tessera.limilind.com)** (needs WebGPU)
 
-Downloads OpenStreetMap vector tiles and draws a map from them on the GPU. "tessera" is a working
-name.
+Downloads OpenStreetMap vector tiles and draws a map from them on the GPU.
 
 ![The viewer over Oslo, turned](docs/viewer.png)
 
@@ -94,10 +93,10 @@ python -m http.server -d build-web/site
 its own to set. On a phone one finger moves the map and two zoom and turn it. The address keeps the
 place: `#zoom/latitude/longitude`, and after that the degrees it is turned and those it leans back.
 
-`.github/workflows/pages.yml` publishes it on GitHub Pages, once Settings > Pages has "GitHub Actions"
-as its source. For a domain of your own, add a DNS `CNAME` record from the name to
-`<account>.github.io`, write the name under "Custom domain" on the same page, and turn on "Enforce
-HTTPS" there: a browser has WebGPU only over HTTPS (and on localhost).
+[tessera.limilind.com](https://tessera.limilind.com) is this page, with Norway's heights, in an image
+with a small server of its own (`web/Dockerfile`, `web/server`). `.github/workflows/deploy.yml` builds
+it from every push to `master` that changes it. Another host only has to have HTTPS: a browser has
+WebGPU nowhere else but on localhost.
 
 What it does less well than the program: it has the letters of DejaVu Sans only (Latin, Greek,
 Cyrillic and some more), so names in others are left out, and tiles are kept by the browser's own

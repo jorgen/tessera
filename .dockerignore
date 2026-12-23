@@ -1,0 +1,8 @@
+# What web/Dockerfile takes, and nothing else.
+*
+!CMakeLists.txt
+!LICENSE
+!cmake
+!src
+!examples
+!web
