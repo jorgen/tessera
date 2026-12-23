@@ -20,7 +20,9 @@ namespace
 {
 using namespace d3d;
 
-constexpr UINT frames_in_flight = 3;
+// Of render(), and a frame of a map with heights is some of those: the CPU should not have to wait for
+// its own.
+constexpr UINT frames_in_flight = 8;
 constexpr UINT transient_size = 256u << 10;
 
 // The picture is what others sample, and may outlive the target. The runtime keeps what the GPU
@@ -31,6 +33,7 @@ struct canvas_t
   ComPtr<ID3D11RenderTargetView> samples_view;
   ComPtr<ID3D11Texture2D> picture;
   ComPtr<ID3D11ShaderResourceView> picture_view;
+  ComPtr<ID3D11DepthStencilView> depth_view; // once it has shown a scene
   extent_t extent;
   bool drawn = false;
 };
@@ -118,6 +121,12 @@ public:
     raster.DepthClipEnable = TRUE;
     if (const auto result = _device->CreateRasterizerState(&raster, &_raster); FAILED(result))
       return failed("CreateRasterizerState", result);
+    D3D11_DEPTH_STENCIL_DESC hiding{};
+    hiding.DepthEnable = TRUE;
+    hiding.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    hiding.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    if (const auto result = _device->CreateDepthStencilState(&hiding, &_hiding); FAILED(result))
+      return failed("CreateDepthStencilState", result);
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -296,17 +305,21 @@ public:
 
   result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
-    if (!scene.empty())
-      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");
     auto &canvas = *it->second;
     auto &context = *_context.Get();
+    if (!scene.empty())
+    {
+      if (auto made = prepare(canvas, scene); !made)
+        return made;
+    }
 
-    // Whoever else draws with this context leaves anything in it, shader stages not used here too.
+    // Whoever else draws with this context leaves anything in it, shader stages not used here too. And
+    // the ground of the last scene may have shown the picture this one is resolved into.
     context.ClearState();
-    context.OMSetRenderTargets(1, canvas.samples_view.GetAddressOf(), nullptr);
+    context.OMSetRenderTargets(1, canvas.samples_view.GetAddressOf(), scene.empty() ? nullptr : canvas.depth_view.Get());
     context.OMSetBlendState(_blend.Get(), nullptr, 0xffffffff);
     context.ClearRenderTargetView(canvas.samples_view.Get(), clear_color(background).data());
     const D3D11_VIEWPORT viewport{0, 0, float(canvas.extent.width), float(canvas.extent.height), 0, 1};
@@ -317,7 +330,17 @@ public:
     context.PSSetConstantBuffers(0, 1, _constants.GetAddressOf());
     context.PSSetSamplers(0, 1, _sampler.GetAddressOf());
 
-    auto drawn = record(canvas, draws);
+    result_t<void> drawn;
+    if (!scene.empty())
+    {
+      context.ClearDepthStencilView(canvas.depth_view.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+      context.OMSetDepthStencilState(_hiding.Get(), 0);
+      drawn = record_scene(scene);
+      // What is drawn over it has no depth.
+      context.OMSetRenderTargets(1, canvas.samples_view.GetAddressOf(), nullptr);
+    }
+    if (drawn)
+      drawn = record(canvas, draws);
 
     context.OMSetRenderTargets(0, nullptr, nullptr);
     context.ResolveSubresource(canvas.picture.Get(), 0, canvas.samples.Get(), 0, target_format);
@@ -367,6 +390,85 @@ public:
   }
 
 private:
+  // What a target needs to show a scene.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene)
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second->drawn || it->second.get() == &canvas)
+        return std::unexpected("ground with no picture");
+    }
+    if (canvas.depth_view)
+      return {};
+    D3D11_TEXTURE2D_DESC info{};
+    canvas.samples->GetDesc(&info);
+    info.Format = depth_format;
+    info.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> depth;
+    if (const auto result = _device->CreateTexture2D(&info, nullptr, &depth); FAILED(result))
+      return failed("CreateTexture2D", result);
+    if (const auto result = _device->CreateDepthStencilView(depth.Get(), nullptr, &canvas.depth_view); FAILED(result))
+      return failed("CreateDepthStencilView", result);
+    return {};
+  }
+
+  result_t<void> record_scene(std::span<const scene_draw_t> scene)
+  {
+    auto &context = *_context.Get();
+    std::optional<scene_type_t> bound;
+    for (const auto &part : scene)
+    {
+      if (part.count == 0)
+        continue;
+      const auto &pipeline = _scene_pipelines[std::size_t(part.type)];
+      if (bound != part.type)
+      {
+        bind(pipeline);
+        bound = part.type;
+      }
+      const auto vertices = _buffers.find(part.vertices.id);
+      if (vertices == _buffers.end())
+        return std::unexpected("part of a scene from a buffer that is not there");
+      context.IASetVertexBuffers(0, 1, vertices->second.buffer.GetAddressOf(), &pipeline.stride, &vertices->second.offset);
+      if (auto set = set_constants(&part.constants); !set)
+        return set;
+      if (part.type == scene_type_t::point)
+      {
+        context.DrawInstanced(6, part.count, 0, part.first);
+        continue;
+      }
+      const auto indices = _buffers.find(part.indices.id);
+      if (indices == _buffers.end())
+        return std::unexpected("part of a scene with no indices");
+      context.IASetIndexBuffer(indices->second.buffer.Get(), DXGI_FORMAT_R32_UINT, indices->second.offset);
+      if (part.type == scene_type_t::ground)
+        context.PSSetShaderResources(0, 1, _canvases.find(part.picture.id)->second->picture_view.GetAddressOf());
+      context.DrawIndexed(part.count, part.first, 0);
+    }
+    return {};
+  }
+
+  void bind(const pipeline_t &pipeline)
+  {
+    _context->IASetInputLayout(pipeline.layout.Get());
+    _context->VSSetShader(pipeline.vertex.Get(), nullptr, 0);
+    _context->PSSetShader(pipeline.pixel.Get(), nullptr, 0);
+  }
+
+  // Of a draw or of part of a scene: the block is the same size.
+  result_t<void> set_constants(const void *constants)
+  {
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (const auto result = _context->Map(_constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped); FAILED(result))
+      return failed("Map", result);
+    std::memcpy(mapped.pData, constants, sizeof(constants_t));
+    _context->Unmap(_constants.Get(), 0);
+    return {};
+  }
+
   result_t<void> record(const canvas_t &canvas, std::span<const draw_t> draws)
   {
     auto &context = *_context.Get();
@@ -383,9 +485,7 @@ private:
       const bool other_type = bound != draw.type;
       if (other_type)
       {
-        context.IASetInputLayout(pipeline.layout.Get());
-        context.VSSetShader(pipeline.vertex.Get(), nullptr, 0);
-        context.PSSetShader(pipeline.pixel.Get(), nullptr, 0);
+        bind(pipeline);
         bound = draw.type;
       }
       if (other_type || vertices != draw.vertices)
@@ -412,14 +512,11 @@ private:
         context.PSSetShaderResources(0, 1, found->second.view.GetAddressOf());
         texture = draw.texture;
       }
-      D3D11_MAPPED_SUBRESOURCE mapped{};
-      if (const auto result = context.Map(_constants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped); FAILED(result))
-        return failed("Map", result);
       auto constants = draw.constants;
       constants.target[0] = float(canvas.extent.width);
       constants.target[1] = float(canvas.extent.height);
-      std::memcpy(mapped.pData, &constants, sizeof(constants));
-      context.Unmap(_constants.Get(), 0);
+      if (auto set = set_constants(&constants); !set)
+        return set;
       if (draw.type == draw_type_t::fill)
         context.DrawIndexed(draw.count, draw.first, 0);
       else
@@ -467,16 +564,32 @@ private:
       {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(glyph_t, color), instance, 1},
       {"GROW", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(glyph_t, grow), instance, 1},
     };
-    if (auto made = make_pipeline(draw_type_t::fill, shaders::fill_vertex_dxbc, shaders::fill_fragment_dxbc, sizeof(fill_vertex_t), fill); !made)
+    const D3D11_INPUT_ELEMENT_DESC solid[] = {
+      {"POSITION", 0, DXGI_FORMAT_R16G16_SINT, 0, 0, vertex, 0},
+      {"HEIGHT", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(solid_vertex_t, z), vertex, 0},
+      {"LOOK", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(solid_vertex_t, look), vertex, 0},
+    };
+    auto point = std::to_array(solid);
+    for (auto &attribute : point)
+    {
+      attribute.InputSlotClass = instance;
+      attribute.InstanceDataStepRate = 1;
+    }
+    if (auto made = make_pipeline(_pipelines[0], shaders::fill_vertex_dxbc, shaders::fill_fragment_dxbc, sizeof(fill_vertex_t), fill); !made)
       return made;
-    if (auto made = make_pipeline(draw_type_t::line, shaders::line_vertex_dxbc, shaders::line_fragment_dxbc, sizeof(line_segment_t), line); !made)
+    if (auto made = make_pipeline(_pipelines[1], shaders::line_vertex_dxbc, shaders::line_fragment_dxbc, sizeof(line_segment_t), line); !made)
       return made;
-    return make_pipeline(draw_type_t::glyph, shaders::glyph_vertex_dxbc, shaders::glyph_fragment_dxbc, sizeof(glyph_t), glyph);
+    if (auto made = make_pipeline(_pipelines[2], shaders::glyph_vertex_dxbc, shaders::glyph_fragment_dxbc, sizeof(glyph_t), glyph); !made)
+      return made;
+    if (auto made = make_pipeline(_scene_pipelines[0], shaders::ground_vertex_dxbc, shaders::ground_fragment_dxbc, sizeof(solid_vertex_t), solid); !made)
+      return made;
+    if (auto made = make_pipeline(_scene_pipelines[1], shaders::solid_vertex_dxbc, shaders::solid_fragment_dxbc, sizeof(solid_vertex_t), solid); !made)
+      return made;
+    return make_pipeline(_scene_pipelines[2], shaders::point_vertex_dxbc, shaders::point_fragment_dxbc, sizeof(solid_vertex_t), point);
   }
 
-  result_t<void> make_pipeline(draw_type_t type, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, UINT stride, std::span<const D3D11_INPUT_ELEMENT_DESC> attributes)
+  result_t<void> make_pipeline(pipeline_t &made, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, UINT stride, std::span<const D3D11_INPUT_ELEMENT_DESC> attributes)
   {
-    auto &made = _pipelines[std::size_t(type)];
     made.stride = stride;
     if (const auto result = _device->CreateVertexShader(vertex.data(), vertex.size_bytes(), nullptr, &made.vertex); FAILED(result))
       return failed("CreateVertexShader", result);
@@ -512,8 +625,11 @@ private:
   ComPtr<ID3D11Buffer> _constants;
   ComPtr<ID3D11BlendState> _blend;
   ComPtr<ID3D11RasterizerState> _raster;
+  ComPtr<ID3D11DepthStencilState> _hiding;
   ComPtr<ID3D11SamplerState> _sampler;
+  // By draw_type_t, and by scene_type_t.
   pipeline_t _pipelines[3];
+  pipeline_t _scene_pipelines[3];
 };
 
 result_t<std::unique_ptr<d3d11_device_t>> open_on(ComPtr<ID3D11Device> device, bool debug)

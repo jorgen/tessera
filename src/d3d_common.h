@@ -30,6 +30,7 @@ using Microsoft::WRL::ComPtr;
 
 constexpr DXGI_FORMAT target_format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 constexpr UINT target_samples = 4;
+constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
 
 inline std::unexpected<std::string> failed(const char *what, HRESULT result)
 {

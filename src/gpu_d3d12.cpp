@@ -19,7 +19,7 @@ namespace
 {
 using namespace d3d;
 
-constexpr UINT textures_most = 16;
+constexpr UINT textures_most = 64; // glyphs, and pictures on the ground of a scene
 constexpr std::uint64_t block_size = 16u << 20;
 constexpr std::uint64_t arena_size = 4u << 20;
 constexpr auto shown = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -75,7 +75,7 @@ result_t<ComPtr<ID3D12Resource>> make_buffer(ID3D12Device &device, D3D12_HEAP_TY
 }
 
 // Its texels are zero: memory comes cleared unless D3D12_HEAP_FLAG_CREATE_NOT_ZEROED says otherwise.
-result_t<ComPtr<ID3D12Resource>> make_image(ID3D12Device &device, extent_t extent, DXGI_FORMAT format, UINT samples, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state)
+result_t<ComPtr<ID3D12Resource>> make_image(ID3D12Device &device, extent_t extent, DXGI_FORMAT format, UINT samples, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear = nullptr)
 {
   constexpr int most = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
   if (extent.width <= 0 || extent.height <= 0 || extent.width > most || extent.height > most)
@@ -92,7 +92,7 @@ result_t<ComPtr<ID3D12Resource>> make_image(ID3D12Device &device, extent_t exten
   info.SampleDesc.Count = samples;
   info.Flags = flags;
   ComPtr<ID3D12Resource> made;
-  if (const auto result = device.CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &info, state, nullptr, IID_PPV_ARGS(&made)); FAILED(result))
+  if (const auto result = device.CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &info, state, clear, IID_PPV_ARGS(&made)); FAILED(result))
     return failed("CreateCommittedResource", result);
   return made;
 }
@@ -105,6 +105,8 @@ struct canvas_t
   ComPtr<ID3D12Resource> picture;
   extent_t extent;
   bool drawn = false;
+  ComPtr<ID3D12Resource> depth;   // once it has shown a scene
+  std::optional<UINT> descriptor; // of `picture`, once a scene has shown it
 };
 
 // One large buffer that many share. Not a heap with a resource for each: those start 64 KB apart,
@@ -204,6 +206,9 @@ public:
     heap.NumDescriptors = 1;
     if (const auto result = _device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&_target_view)); FAILED(result))
       return failed("CreateDescriptorHeap", result);
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+    if (const auto result = _device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&_depth_view)); FAILED(result))
+      return failed("CreateDescriptorHeap", result);
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.NumDescriptors = textures_most;
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -279,18 +284,14 @@ public:
 
   result_t<texture_t> create_texture(extent_t extent) override
   {
-    if (_free_descriptors.empty())
-      return std::unexpected("too many textures");
     auto texture = make_image(*_device.Get(), extent, DXGI_FORMAT_R8_UNORM, 1, D3D12_RESOURCE_FLAG_NONE, shown);
     if (!texture)
       return std::unexpected(texture.error());
-    glyph_texture_t made{.texture = std::move(*texture), .descriptor = _free_descriptors.back(), .extent = extent};
-    _free_descriptors.pop_back();
-    auto at = _descriptors->GetCPUDescriptorHandleForHeapStart();
-    at.ptr += SIZE_T(made.descriptor) * _descriptor_size;
-    _device->CreateShaderResourceView(made.texture.Get(), nullptr, at);
+    const auto descriptor = describe(*texture->Get());
+    if (!descriptor)
+      return std::unexpected(descriptor.error());
     const std::uint32_t id = ++_last_id;
-    _textures.emplace(id, std::move(made));
+    _textures.emplace(id, glyph_texture_t{.texture = std::move(*texture), .descriptor = *descriptor, .extent = extent});
     return texture_t{id};
   }
 
@@ -371,8 +372,6 @@ public:
 
   result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
-    if (!scene.empty())
-      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");
@@ -380,6 +379,11 @@ public:
       return begun;
     auto &slot = _slots[_current];
     auto &canvas = *it->second;
+    if (!scene.empty())
+    {
+      if (auto made = prepare(canvas, scene); !made)
+        return made;
+    }
     slot.held.push_back(it->second);
 
     _barriers.clear();
@@ -394,7 +398,10 @@ public:
     // The commands take a copy of the view, so one place for it is enough.
     const auto view = _target_view->GetCPUDescriptorHandleForHeapStart();
     _device->CreateRenderTargetView(canvas.samples.Get(), nullptr, view);
-    _commands->OMSetRenderTargets(1, &view, TRUE, nullptr);
+    const auto depth_view = _depth_view->GetCPUDescriptorHandleForHeapStart();
+    if (!scene.empty())
+      _device->CreateDepthStencilView(canvas.depth.Get(), nullptr, depth_view);
+    _commands->OMSetRenderTargets(1, &view, TRUE, scene.empty() ? nullptr : &depth_view);
     _commands->ClearRenderTargetView(view, clear_color(background).data(), 0, nullptr);
     const D3D12_VIEWPORT viewport{0, 0, float(canvas.extent.width), float(canvas.extent.height), 0, 1};
     const D3D12_RECT whole{0, 0, canvas.extent.width, canvas.extent.height};
@@ -404,7 +411,16 @@ public:
     _commands->SetDescriptorHeaps(1, _descriptors.GetAddressOf());
     _commands->SetGraphicsRootSignature(_root.Get());
 
-    auto drawn = record(canvas, draws);
+    result_t<void> drawn;
+    if (!scene.empty())
+    {
+      _commands->ClearDepthStencilView(depth_view, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+      drawn = record_scene(scene);
+      // What is drawn over it has no depth, and so the pipelines it has on a flat map.
+      _commands->OMSetRenderTargets(1, &view, TRUE, nullptr);
+    }
+    if (drawn)
+      drawn = record(canvas, draws);
 
     const D3D12_RESOURCE_BARRIER resolve[] = {turned(canvas.samples.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RESOLVE_SOURCE),
                                               turned(canvas.picture.Get(), shown, D3D12_RESOURCE_STATE_RESOLVE_DEST)};
@@ -468,6 +484,95 @@ public:
   }
 
 private:
+  // What a target needs to show a scene, and those it shows to be shown.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene)
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second->drawn || it->second.get() == &canvas)
+        return std::unexpected("ground with no picture");
+      if (it->second->descriptor)
+        continue;
+      const auto descriptor = describe(*it->second->picture.Get());
+      if (!descriptor)
+        return std::unexpected(descriptor.error());
+      it->second->descriptor = *descriptor;
+    }
+    if (canvas.depth)
+      return {};
+    D3D12_CLEAR_VALUE clear{};
+    clear.Format = depth_format;
+    clear.DepthStencil.Depth = 1;
+    auto depth = make_image(*_device.Get(), canvas.extent, depth_format, target_samples, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear);
+    if (!depth)
+      return std::unexpected(depth.error());
+    canvas.depth = std::move(*depth);
+    return {};
+  }
+
+  result_t<void> record_scene(std::span<const scene_draw_t> scene)
+  {
+    auto &commands = *_commands.Get();
+    std::optional<scene_type_t> bound;
+    for (const auto &part : scene)
+    {
+      if (part.count == 0)
+        continue;
+      if (bound != part.type)
+      {
+        commands.SetPipelineState(_scene_pipelines[std::size_t(part.type)].Get());
+        bound = part.type;
+      }
+      const auto vertices = _buffers.find(part.vertices.id);
+      if (vertices == _buffers.end())
+        return std::unexpected("part of a scene from a buffer that is not there");
+      const D3D12_VERTEX_BUFFER_VIEW corners{vertices->second.address, UINT(vertices->second.size), sizeof(solid_vertex_t)};
+      commands.IASetVertexBuffers(0, 1, &corners);
+      commands.SetGraphicsRoot32BitConstants(0, sizeof(part.constants) / 4, &part.constants, 0);
+      if (part.type == scene_type_t::point)
+      {
+        commands.DrawInstanced(6, part.count, 0, part.first);
+        continue;
+      }
+      const auto indices = _buffers.find(part.indices.id);
+      if (indices == _buffers.end())
+        return std::unexpected("part of a scene with no indices");
+      const D3D12_INDEX_BUFFER_VIEW order{indices->second.address, UINT(indices->second.size), DXGI_FORMAT_R32_UINT};
+      commands.IASetIndexBuffer(&order);
+      if (part.type == scene_type_t::ground)
+      {
+        const auto &shows = _canvases.find(part.picture.id)->second;
+        commands.SetGraphicsRootDescriptorTable(1, described(*shows->descriptor));
+        _slots[_current].held.push_back(shows);
+      }
+      commands.DrawIndexedInstanced(part.count, 1, part.first, 0, 0);
+    }
+    return {};
+  }
+
+  // A place in the heap that says how a shader reads the image.
+  result_t<UINT> describe(ID3D12Resource &image)
+  {
+    if (_free_descriptors.empty())
+      return std::unexpected("too many textures");
+    const UINT descriptor = _free_descriptors.back();
+    _free_descriptors.pop_back();
+    auto at = _descriptors->GetCPUDescriptorHandleForHeapStart();
+    at.ptr += SIZE_T(descriptor) * _descriptor_size;
+    _device->CreateShaderResourceView(&image, nullptr, at);
+    return descriptor;
+  }
+
+  [[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE described(UINT descriptor) const
+  {
+    auto at = _descriptors->GetGPUDescriptorHandleForHeapStart();
+    at.ptr += UINT64(descriptor) * _descriptor_size;
+    return at;
+  }
+
   result_t<void> record(const canvas_t &canvas, std::span<const draw_t> draws)
   {
     constexpr UINT strides[] = {sizeof(fill_vertex_t), sizeof(line_segment_t), sizeof(glyph_t)};
@@ -510,9 +615,7 @@ private:
         const auto found = _textures.find(draw.texture.id);
         if (found == _textures.end())
           return std::unexpected("glyphs with no texture");
-        auto at = _descriptors->GetGPUDescriptorHandleForHeapStart();
-        at.ptr += UINT64(found->second.descriptor) * _descriptor_size;
-        commands.SetGraphicsRootDescriptorTable(1, at);
+        commands.SetGraphicsRootDescriptorTable(1, described(found->second.descriptor));
         texture = draw.texture;
       }
       auto constants = draw.constants;
@@ -599,7 +702,12 @@ private:
     for (auto &texture : slot.dead_textures)
       _free_descriptors.push_back(texture.descriptor);
     slot.dead_textures.clear();
-    slot.held.clear();
+    // One at a time, since a slot may hold the same one more than once.
+    for (; !slot.held.empty(); slot.held.pop_back())
+    {
+      if (const auto &canvas = slot.held.back(); canvas.use_count() == 1 && canvas->descriptor)
+        _free_descriptors.push_back(*canvas->descriptor);
+    }
     // A burst of tiles leaves arenas a quiet map has no use for.
     if (slot.arenas.size() > 1)
       slot.arenas.resize(1);
@@ -725,14 +833,31 @@ private:
       {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(glyph_t, color), instance, 1},
       {"GROW", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(glyph_t, grow), instance, 1},
     };
-    if (auto made = make_pipeline(draw_type_t::fill, shaders::fill_vertex_dxbc, shaders::fill_fragment_dxbc, fill); !made)
+    const D3D12_INPUT_ELEMENT_DESC solid[] = {
+      {"POSITION", 0, DXGI_FORMAT_R16G16_SINT, 0, 0, vertex, 0},
+      {"HEIGHT", 0, DXGI_FORMAT_R32_FLOAT, 0, offsetof(solid_vertex_t, z), vertex, 0},
+      {"LOOK", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(solid_vertex_t, look), vertex, 0},
+    };
+    auto point = std::to_array(solid);
+    for (auto &attribute : point)
+    {
+      attribute.InputSlotClass = instance;
+      attribute.InstanceDataStepRate = 1;
+    }
+    if (auto made = make_pipeline(_pipelines[0], false, shaders::fill_vertex_dxbc, shaders::fill_fragment_dxbc, fill); !made)
       return made;
-    if (auto made = make_pipeline(draw_type_t::line, shaders::line_vertex_dxbc, shaders::line_fragment_dxbc, line); !made)
+    if (auto made = make_pipeline(_pipelines[1], false, shaders::line_vertex_dxbc, shaders::line_fragment_dxbc, line); !made)
       return made;
-    return make_pipeline(draw_type_t::glyph, shaders::glyph_vertex_dxbc, shaders::glyph_fragment_dxbc, glyph);
+    if (auto made = make_pipeline(_pipelines[2], false, shaders::glyph_vertex_dxbc, shaders::glyph_fragment_dxbc, glyph); !made)
+      return made;
+    if (auto made = make_pipeline(_scene_pipelines[0], true, shaders::ground_vertex_dxbc, shaders::ground_fragment_dxbc, solid); !made)
+      return made;
+    if (auto made = make_pipeline(_scene_pipelines[1], true, shaders::solid_vertex_dxbc, shaders::solid_fragment_dxbc, solid); !made)
+      return made;
+    return make_pipeline(_scene_pipelines[2], true, shaders::point_vertex_dxbc, shaders::point_fragment_dxbc, point);
   }
 
-  result_t<void> make_pipeline(draw_type_t type, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, std::span<const D3D12_INPUT_ELEMENT_DESC> attributes)
+  result_t<void> make_pipeline(ComPtr<ID3D12PipelineState> &into, bool depth, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, std::span<const D3D12_INPUT_ELEMENT_DESC> attributes)
   {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC info{};
     info.pRootSignature = _root.Get();
@@ -749,12 +874,19 @@ private:
     info.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     info.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     info.RasterizerState.DepthClipEnable = TRUE;
+    if (depth)
+    {
+      info.DepthStencilState.DepthEnable = TRUE;
+      info.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+      info.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+      info.DSVFormat = depth_format;
+    }
     info.InputLayout = {attributes.data(), UINT(attributes.size())};
     info.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     info.NumRenderTargets = 1;
     info.RTVFormats[0] = target_format;
     info.SampleDesc.Count = target_samples;
-    if (const auto result = _device->CreateGraphicsPipelineState(&info, IID_PPV_ARGS(&_pipelines[std::size_t(type)])); FAILED(result))
+    if (const auto result = _device->CreateGraphicsPipelineState(&info, IID_PPV_ARGS(&into)); FAILED(result))
       return failed("CreateGraphicsPipelineState", result);
     return {};
   }
@@ -767,7 +899,8 @@ private:
   ComPtr<ID3D12Fence> _fence;
   UINT64 _last_fence = 0;
   ComPtr<ID3D12GraphicsCommandList> _commands;
-  slot_t _slots[3];
+  // A frame of a map with heights is some submissions, and the CPU should not have to wait for its own.
+  slot_t _slots[8];
   std::size_t _current = 0;
   bool _recording = false;
 
@@ -780,11 +913,14 @@ private:
   std::vector<D3D12_RESOURCE_BARRIER> _barriers; // kept for its room
 
   ComPtr<ID3D12DescriptorHeap> _target_view;
+  ComPtr<ID3D12DescriptorHeap> _depth_view;
   ComPtr<ID3D12DescriptorHeap> _descriptors;
   UINT _descriptor_size = 0;
   std::vector<UINT> _free_descriptors;
   ComPtr<ID3D12RootSignature> _root;
+  // By draw_type_t, and by scene_type_t.
   ComPtr<ID3D12PipelineState> _pipelines[3];
+  ComPtr<ID3D12PipelineState> _scene_pipelines[3];
 };
 
 result_t<std::unique_ptr<d3d12_device_t>> open_on(ComPtr<ID3D12Device> device, ComPtr<ID3D12CommandQueue> queue, IDXGIAdapter1 *adapter, bool debug)

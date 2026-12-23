@@ -338,6 +338,54 @@ TEST_CASE("gpu: a scene hides what is behind, shows pictures on its ground, and 
     });
 }
 
+TEST_CASE("gpu: the pictures of a scene are drawn again, made anew, and gone while they are shown")
+{
+  on_each_device(
+    [](device_t &device)
+    {
+      fixture_t on(device);
+      const auto corners = on.buffer<std::uint32_t>(buffer_kind_t::index, {0, 1, 2, 0, 2, 3});
+      const std::array<std::uint8_t, 4> up{128, 128, 255, 255};
+      auto ground = flat_part(scene_type_t::ground, on.buffer<solid_vertex_t>(buffer_kind_t::vertex, {{0, 0, 0.2f, up}, {64, 0, 0.2f, up}, {64, 64, 0.2f, up}, {0, 64, 0.2f, up}}), corners, 6);
+      ground.constants.own[0] = ground.constants.own[3] = 1.0f / 64;
+      const auto nothing = std::span<const draw_t>();
+      const auto kept = device.create_target({16, 16});
+      REQUIRE(kept);
+      REQUIRE(device.render(*kept, white, nothing));
+      ground.picture = *kept;
+      if (const auto done = device.render(on.target, white, std::vector{ground}, {}); !done && done.error() == "this backend draws no scenes yet")
+        return;
+
+      // More of them than a device has places for at once.
+      for (int i = 0; i < 100; ++i)
+      {
+        const bool blue = i % 2 == 0;
+        const auto passing = device.create_target({16, 16});
+        REQUIRE(passing);
+        REQUIRE(device.render(*passing, {0, 1, 0, 1}, nothing));
+        REQUIRE(device.render(*kept, {blue ? 0.0f : 1.0f, 0, blue ? 1.0f : 0.0f, 1}, nothing));
+        auto below = ground;
+        below.picture = *passing;
+        const auto done = device.render(on.target, white, std::vector{below, ground}, {});
+        REQUIRE_MESSAGE(done, (done ? "" : done.error()));
+        device.destroy(*passing);
+        if (i > 97)
+          CHECK((picture_t{*device.read(on.target), 64}.at(32, 32) == pixel_t{blue ? 0 : 255, 0, blue ? 255 : 0}));
+      }
+
+      const auto unseen = device.create_target({16, 16});
+      REQUIRE(unseen);
+      for (const auto wrong : {target_t{}, *unseen, on.target})
+      {
+        ground.picture = wrong;
+        CHECK_FALSE(device.render(on.target, white, std::vector{ground}, {}));
+      }
+      ground.picture = *kept;
+      ground.indices = {};
+      CHECK_FALSE(device.render(on.target, white, std::vector{ground}, {}));
+    });
+}
+
 #if !defined(__EMSCRIPTEN__)
 TEST_CASE("gpu: a picture outlives its target for as long as somebody shows it")
 {

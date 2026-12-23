@@ -46,6 +46,8 @@ using GLsync = void *;
 
 constexpr GLenum gl_no_error = 0;
 constexpr GLenum gl_triangles = 0x0004;
+constexpr GLbitfield gl_depth_buffer_bit = 0x0100;
+constexpr GLenum gl_lequal = 0x0203;
 constexpr GLenum gl_one = 1;
 constexpr GLenum gl_one_minus_src_alpha = 0x0303;
 constexpr GLenum gl_front_and_back = 0x0408;
@@ -84,6 +86,7 @@ constexpr GLenum gl_texture_wrap_s = 0x2802;
 constexpr GLenum gl_texture_wrap_t = 0x2803;
 constexpr GLbitfield gl_color_buffer_bit = 0x4000;
 constexpr GLenum gl_func_add = 0x8006;
+constexpr GLenum gl_polygon_offset_fill = 0x8037;
 constexpr GLenum gl_multisample = 0x809D;
 constexpr GLenum gl_sample_alpha_to_coverage = 0x809E;
 constexpr GLenum gl_sample_alpha_to_one = 0x809F;
@@ -94,6 +97,7 @@ constexpr GLenum gl_minor_version = 0x821C;
 constexpr GLenum gl_r8 = 0x8229;
 constexpr GLenum gl_debug_output_synchronous = 0x8242;
 constexpr GLenum gl_texture0 = 0x84C0;
+constexpr GLenum gl_depth_clamp = 0x864F;
 constexpr GLenum gl_array_buffer = 0x8892;
 constexpr GLenum gl_element_array_buffer = 0x8893;
 constexpr GLenum gl_stream_draw = 0x88E0;
@@ -109,10 +113,13 @@ constexpr GLenum gl_link_status = 0x8B82;
 constexpr GLenum gl_sample_shading = 0x8C36;
 constexpr GLenum gl_srgb8_alpha8 = 0x8C43;
 constexpr GLenum gl_rasterizer_discard = 0x8C89;
+constexpr GLenum gl_lower_left = 0x8CA1;
 constexpr GLenum gl_read_framebuffer = 0x8CA8;
 constexpr GLenum gl_draw_framebuffer = 0x8CA9;
+constexpr GLenum gl_depth_component32f = 0x8CAC;
 constexpr GLenum gl_framebuffer_complete = 0x8CD5;
 constexpr GLenum gl_color_attachment0 = 0x8CE0;
+constexpr GLenum gl_depth_attachment = 0x8D00;
 constexpr GLenum gl_framebuffer = 0x8D40;
 constexpr GLenum gl_renderbuffer = 0x8D41;
 constexpr GLenum gl_framebuffer_srgb = 0x8DB9;
@@ -124,6 +131,7 @@ constexpr GLenum gl_wait_failed = 0x911D;
 constexpr GLbitfield gl_sync_flush_commands_bit = 0x0001;
 constexpr GLenum gl_debug_severity_notification = 0x826B;
 constexpr GLenum gl_debug_output = 0x92E0;
+constexpr GLenum gl_negative_one_to_one = 0x935E;
 constexpr GLuint gl_invalid_index = 0xFFFFFFFFu;
 
 #define TESSERA_GL_FUNCTIONS(X)                                                                                                                                                                                            \
@@ -134,10 +142,14 @@ constexpr GLuint gl_invalid_index = 0xFFFFFFFFu;
   X(void, Disable, (GLenum))                                                                                                                                                                                               \
   X(void, Viewport, (GLint, GLint, GLsizei, GLsizei))                                                                                                                                                                      \
   X(void, ClearColor, (float, float, float, float))                                                                                                                                                                        \
+  X(void, ClearDepthf, (float))                                                                                                                                                                                            \
   X(void, Clear, (GLbitfield))                                                                                                                                                                                             \
   X(void, BlendFunc, (GLenum, GLenum))                                                                                                                                                                                     \
   X(void, BlendEquation, (GLenum))                                                                                                                                                                                         \
   X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))                                                                                                                                                         \
+  X(void, DepthFunc, (GLenum))                                                                                                                                                                                             \
+  X(void, DepthMask, (GLboolean))                                                                                                                                                                                          \
+  X(void, DepthRangef, (float, float))                                                                                                                                                                                     \
   X(void, PolygonMode, (GLenum, GLenum))                                                                                                                                                                                   \
   X(void, PixelStorei, (GLenum, GLint))                                                                                                                                                                                    \
   X(void, Flush, ())                                                                                                                                                                                                       \
@@ -174,6 +186,9 @@ constexpr GLuint gl_invalid_index = 0xFFFFFFFFu;
   X(void, ActiveTexture, (GLenum))                                                                                                                                                                                         \
   X(void, BindTexture, (GLenum, GLuint))                                                                                                                                                                                   \
   X(void, BindSampler, (GLuint, GLuint))                                                                                                                                                                                   \
+  X(void, GenSamplers, (GLsizei, GLuint *))                                                                                                                                                                                \
+  X(void, SamplerParameteri, (GLuint, GLenum, GLint))                                                                                                                                                                      \
+  X(void, DeleteSamplers, (GLsizei, const GLuint *))                                                                                                                                                                       \
   X(void, TexParameteri, (GLenum, GLenum, GLint))                                                                                                                                                                          \
   X(void, TexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))                                                                                                                       \
   X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))                                                                                                                    \
@@ -200,7 +215,9 @@ using debug_callback_t = void(TESSERA_GL_CALL *)(GLenum source, GLenum type, GLu
 
 constexpr GLenum target_format = gl_srgb8_alpha8;
 constexpr GLsizei target_samples = 4;
-constexpr std::size_t frames_in_flight = 3;
+// Of render(), and a frame of a map with heights is some of those: the CPU should not have to wait for
+// its own.
+constexpr std::size_t frames_in_flight = 8;
 
 std::string error_text(GLenum error)
 {
@@ -586,6 +603,8 @@ struct core_t
 #define X(result, function, arguments) result(TESSERA_GL_CALL *function) arguments = nullptr;
   TESSERA_GL_FUNCTIONS(X)
 #undef X
+  // Of GL 4.5: null where nobody can have changed what it sets.
+  void(TESSERA_GL_CALL *ClipControl)(GLenum, GLenum) = nullptr;
 
   // Whether GL may be called. A lent context can be gone before the device is, with its window, and
   // everything in it went with it: then there is nothing to delete, and nothing to delete it with.
@@ -604,6 +623,7 @@ struct core_t
     return std::unexpected("this OpenGL has no gl" #function);
     TESSERA_GL_FUNCTIONS(X)
 #undef X
+    ClipControl = reinterpret_cast<decltype(ClipControl)>(get_proc("glClipControl"));
     forget_errors();
     GLint major = 0, minor = 0;
     GetIntegerv(gl_major_version, &major);
@@ -701,7 +721,8 @@ struct canvas_t
   std::shared_ptr<core_t> core;
   std::shared_ptr<texture_object_t> picture;
   GLuint samples = 0;
-  GLuint drawn_into = 0;    // the framebuffer of `samples`
+  GLuint depth = 0;         // once it has shown a scene
+  GLuint drawn_into = 0;    // the framebuffer of `samples`, and of `depth`
   GLuint resolved_into = 0; // and of `picture`
   bool drawn = false;
 
@@ -714,9 +735,22 @@ struct canvas_t
       return;
     const GLuint framebuffers[] = {drawn_into, resolved_into};
     core->DeleteFramebuffers(2, framebuffers);
-    core->DeleteRenderbuffers(1, &samples);
+    const GLuint renderbuffers[] = {samples, depth};
+    core->DeleteRenderbuffers(2, renderbuffers);
   }
 };
+
+// What a program and a vertex array are for: draw_type_t, and then scene_type_t.
+enum class shape_t : std::uint8_t
+{
+  fill,
+  line,
+  glyph,
+  ground,
+  solid,
+  point,
+};
+constexpr std::size_t shapes = 6;
 
 struct stored_t
 {
@@ -750,7 +784,8 @@ public:
         _gl.DeleteSync(fence);
     }
     _gl.DeleteBuffers(1, &_stream);
-    _gl.DeleteVertexArrays(3, _vertex_arrays);
+    _gl.DeleteSamplers(1, &_sampler);
+    _gl.DeleteVertexArrays(shapes, _vertex_arrays);
     for (const auto program : _programs)
       _gl.DeleteProgram(program);
   }
@@ -758,25 +793,32 @@ public:
   result_t<void> open()
   {
     const std::pair<const char *, const char *> sources[] = {
-      {shaders::fill_vertex_glsl, shaders::fill_fragment_glsl},
-      {shaders::line_vertex_glsl, shaders::line_fragment_glsl},
-      {shaders::glyph_vertex_glsl, shaders::glyph_fragment_glsl},
+      {shaders::fill_vertex_glsl, shaders::fill_fragment_glsl},     {shaders::line_vertex_glsl, shaders::line_fragment_glsl},   {shaders::glyph_vertex_glsl, shaders::glyph_fragment_glsl},
+      {shaders::ground_vertex_glsl, shaders::ground_fragment_glsl}, {shaders::solid_vertex_glsl, shaders::solid_fragment_glsl}, {shaders::point_vertex_glsl, shaders::point_fragment_glsl},
     };
-    for (std::size_t i = 0; i < 3; ++i)
+    for (std::size_t i = 0; i < shapes; ++i)
     {
       if (auto made = make_program(_programs[i], sources[i].first, sources[i].second); !made)
         return made;
     }
     _gl.GenBuffers(1, &_stream);
-    _gl.GenVertexArrays(3, _vertex_arrays);
-    constexpr GLuint attributes[] = {1, 2, 5};
-    for (std::size_t i = 0; i < 3; ++i)
+    // For the pictures on the ground, whose own parameters belong to whoever else shows them too.
+    _gl.GenSamplers(1, &_sampler);
+    _gl.SamplerParameteri(_sampler, gl_texture_min_filter, gl_linear);
+    _gl.SamplerParameteri(_sampler, gl_texture_mag_filter, gl_linear);
+    _gl.SamplerParameteri(_sampler, gl_texture_wrap_s, gl_clamp_to_edge);
+    _gl.SamplerParameteri(_sampler, gl_texture_wrap_t, gl_clamp_to_edge);
+    _gl.GenVertexArrays(shapes, _vertex_arrays);
+    constexpr GLuint attributes[] = {1, 2, 5, 3, 3, 3};
+    for (std::size_t i = 0; i < shapes; ++i)
     {
+      const auto shape = shape_t(i);
+      const bool instances = shape == shape_t::line || shape == shape_t::glyph || shape == shape_t::point;
       _gl.BindVertexArray(_vertex_arrays[i]);
       for (GLuint each = 0; each < attributes[i]; ++each)
       {
         _gl.EnableVertexAttribArray(each);
-        _gl.VertexAttribDivisor(each, draw_type_t(i) == draw_type_t::fill ? 0 : 1);
+        _gl.VertexAttribDivisor(each, instances ? 1 : 0);
       }
     }
     return _gl.check("making the GL pipelines");
@@ -918,8 +960,6 @@ public:
 
   result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
-    if (!scene.empty())
-      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");
@@ -927,13 +967,34 @@ public:
       return ready;
     auto &canvas = *it->second;
     const auto extent = canvas.picture->extent;
+    if (!scene.empty())
+    {
+      if (auto made = prepare(canvas, scene); !made)
+        return made;
+    }
 
     // The constants of every draw go after the transients, and all of it to the GPU in one call, into
     // a new store: the last frame's stays with the GPU until it is through with it.
     std::string wrong;
     _steps.clear();
+    for (const auto &part : scene)
+    {
+      if (part.count == 0)
+        continue;
+      auto step = resolve(part);
+      if (!step)
+      {
+        wrong = step.error();
+        break;
+      }
+      step->constants = stage(std::as_bytes(std::span(&part.constants, 1)), std::size_t(_gl.uniform_alignment));
+      _steps.push_back(*step);
+    }
+    const std::size_t parts = _steps.size();
     for (const auto &draw : draws)
     {
+      if (!wrong.empty())
+        break;
       if (draw.count == 0)
         continue;
       auto step = resolve(draw);
@@ -957,7 +1018,9 @@ public:
     const auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
     _gl.ClearColor(linear(background[0]) * background[3], linear(background[1]) * background[3], linear(background[2]) * background[3], background[3]);
     _gl.Clear(gl_color_buffer_bit);
-    draw_steps();
+    if (!scene.empty())
+      draw_scene(std::span(_steps).first(parts));
+    draw_steps(std::span(_steps).subspan(parts));
     // With GL_FRAMEBUFFER_SRGB still on, so that the samples are averaged as light.
     _gl.BindFramebuffer(gl_read_framebuffer, canvas.drawn_into);
     _gl.BindFramebuffer(gl_draw_framebuffer, canvas.resolved_into);
@@ -1009,13 +1072,13 @@ public:
   }
 
 private:
-  // A draw with its handles looked up.
+  // A draw, or part of a scene, with its handles looked up.
   struct step_t
   {
-    draw_type_t type = draw_type_t::fill;
+    shape_t shape = shape_t::fill;
     GLuint vertices = 0;
     std::size_t vertices_at = 0;
-    GLuint indices = 0;
+    GLuint indices = 0; // 0 for instances
     std::size_t indices_at = 0;
     GLuint texture = 0;
     GLsizei count = 0;
@@ -1039,22 +1102,78 @@ private:
     return at;
   }
 
+  // What a target needs to show a scene.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene) const
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second->drawn || it->second.get() == &canvas)
+        return std::unexpected("ground with no picture");
+    }
+    if (canvas.depth)
+      return {};
+    const auto extent = canvas.picture->extent;
+    GLuint depth = 0;
+    _gl.GenRenderbuffers(1, &depth);
+    _gl.BindRenderbuffer(gl_renderbuffer, depth);
+    _gl.RenderbufferStorageMultisample(gl_renderbuffer, target_samples, gl_depth_component32f, extent.width, extent.height);
+    auto made = _gl.check("glRenderbufferStorageMultisample");
+    if (made)
+    {
+      _gl.BindFramebuffer(gl_framebuffer, canvas.drawn_into);
+      _gl.FramebufferRenderbuffer(gl_framebuffer, gl_depth_attachment, gl_renderbuffer, depth);
+      if (const auto status = _gl.CheckFramebufferStatus(gl_framebuffer); status != gl_framebuffer_complete)
+        made = std::unexpected("OpenGL cannot draw a scene into a target: framebuffer status " + std::to_string(status));
+    }
+    if (made)
+      canvas.depth = depth;
+    else
+      _gl.DeleteRenderbuffers(1, &depth); // which takes it off the framebuffer that is bound
+    return made;
+  }
+
+  [[nodiscard]] GLuint name_of(const stored_t &stored) const
+  {
+    return stored.name ? stored.name : _stream;
+  }
+
+  [[nodiscard]] result_t<step_t> resolve(const scene_draw_t &part) const
+  {
+    const auto vertices = _buffers.find(part.vertices.id);
+    if (vertices == _buffers.end())
+      return std::unexpected("part of a scene from a buffer that is not there");
+    step_t step{.shape = shape_t(std::size_t(shape_t::ground) + std::size_t(part.type)), .vertices = name_of(vertices->second), .vertices_at = vertices->second.offset, .count = GLsizei(part.count)};
+    if (part.type == scene_type_t::point)
+    {
+      step.vertices_at += sizeof(solid_vertex_t) * part.first;
+      return step;
+    }
+    const auto indices = _buffers.find(part.indices.id);
+    if (indices == _buffers.end())
+      return std::unexpected("part of a scene with no indices");
+    step.indices = name_of(indices->second);
+    step.indices_at = indices->second.offset + sizeof(std::uint32_t) * part.first;
+    if (part.type == scene_type_t::ground)
+      step.texture = _canvases.find(part.picture.id)->second->picture->name;
+    return step;
+  }
+
   [[nodiscard]] result_t<step_t> resolve(const draw_t &draw) const
   {
     const auto vertices = _buffers.find(draw.vertices.id);
     if (vertices == _buffers.end())
       return std::unexpected("a draw from a buffer that is not there");
-    step_t step{.type = draw.type, .count = GLsizei(draw.count)};
-    const auto name = [&](const stored_t &stored) { return stored.name ? stored.name : _stream; };
-    step.vertices = name(vertices->second);
-    step.vertices_at = vertices->second.offset;
+    step_t step{.shape = shape_t(draw.type), .vertices = name_of(vertices->second), .vertices_at = vertices->second.offset, .count = GLsizei(draw.count)};
     switch (draw.type)
     {
     case draw_type_t::fill: {
       const auto indices = _buffers.find(draw.indices.id);
       if (indices == _buffers.end())
         return std::unexpected("a fill with no indices");
-      step.indices = name(indices->second);
+      step.indices = name_of(indices->second);
       step.indices_at = indices->second.offset + sizeof(std::uint32_t) * draw.first;
       break;
     }
@@ -1093,22 +1212,43 @@ private:
     _gl.BindSampler(0, 0);
   }
 
-  void draw_steps() const
+  // Leaves no depth to what is drawn over it.
+  void draw_scene(std::span<const step_t> parts) const
+  {
+    for (const auto off : {gl_polygon_offset_fill, gl_depth_clamp})
+      _gl.Disable(off);
+    if (_gl.ClipControl)
+      _gl.ClipControl(gl_lower_left, gl_negative_one_to_one);
+    _gl.DepthRangef(0, 1);
+    _gl.DepthMask(1);
+    _gl.ClearDepthf(1);
+    _gl.Clear(gl_depth_buffer_bit);
+    _gl.DepthFunc(gl_lequal);
+    _gl.Enable(gl_depth_test);
+    _gl.BindSampler(0, _sampler);
+    draw_steps(parts);
+    _gl.BindSampler(0, 0);
+    _gl.Disable(gl_depth_test);
+  }
+
+  void draw_steps(std::span<const step_t> steps) const
   {
     step_t bound;
     bool first = true;
-    for (const auto &step : _steps)
+    for (const auto &step : steps)
     {
-      const bool other = first || step.type != bound.type;
+      const bool other = first || step.shape != bound.shape;
       if (other)
       {
-        _gl.UseProgram(_programs[std::size_t(step.type)]);
-        _gl.BindVertexArray(_vertex_arrays[std::size_t(step.type)]);
+        _gl.UseProgram(_programs[std::size_t(step.shape)]);
+        _gl.BindVertexArray(_vertex_arrays[std::size_t(step.shape)]);
       }
       if (other || step.vertices != bound.vertices || step.vertices_at != bound.vertices_at)
         point_attributes(step);
       _gl.BindBufferRange(gl_uniform_buffer, 0, _stream, GLintptr(step.constants), GLsizeiptr(sizeof(constants_t)));
-      if (step.type == draw_type_t::fill)
+      if (step.texture && (other || step.texture != bound.texture))
+        _gl.BindTexture(gl_texture_2d, step.texture);
+      if (step.indices)
       {
         if (other || step.indices != bound.indices)
           _gl.BindBuffer(gl_element_array_buffer, step.indices);
@@ -1116,8 +1256,6 @@ private:
       }
       else
       {
-        if (step.type == draw_type_t::glyph && (other || step.texture != bound.texture))
-          _gl.BindTexture(gl_texture_2d, step.texture);
         _gl.DrawArraysInstanced(gl_triangles, 0, 6, step.count);
       }
       bound = step;
@@ -1136,26 +1274,33 @@ private:
   {
     const auto from = step.vertices_at;
     _gl.BindBuffer(gl_array_buffer, step.vertices);
-    switch (step.type)
+    switch (step.shape)
     {
-    case draw_type_t::fill:
+    case shape_t::fill:
       _gl.VertexAttribIPointer(0, 2, gl_short, sizeof(fill_vertex_t), at(from));
       break;
-    case draw_type_t::line:
+    case shape_t::line:
       _gl.VertexAttribIPointer(0, 4, gl_short, sizeof(line_segment_t), at(from));
       _gl.VertexAttribPointer(1, 1, gl_float, 0, sizeof(line_segment_t), at(from + offsetof(line_segment_t, along)));
       break;
-    case draw_type_t::glyph:
+    case shape_t::glyph:
       _gl.VertexAttribPointer(0, 4, gl_float, 0, sizeof(glyph_t), at(from));
       _gl.VertexAttribPointer(1, 4, gl_float, 0, sizeof(glyph_t), at(from + offsetof(glyph_t, box)));
       _gl.VertexAttribIPointer(2, 4, gl_unsigned_short, sizeof(glyph_t), at(from + offsetof(glyph_t, texels)));
       _gl.VertexAttribPointer(3, 4, gl_unsigned_byte, 1, sizeof(glyph_t), at(from + offsetof(glyph_t, color)));
       _gl.VertexAttribPointer(4, 1, gl_float, 0, sizeof(glyph_t), at(from + offsetof(glyph_t, grow)));
       break;
+    case shape_t::ground:
+    case shape_t::solid:
+    case shape_t::point:
+      _gl.VertexAttribIPointer(0, 2, gl_short, sizeof(solid_vertex_t), at(from));
+      _gl.VertexAttribPointer(1, 1, gl_float, 0, sizeof(solid_vertex_t), at(from + offsetof(solid_vertex_t, z)));
+      _gl.VertexAttribPointer(2, 4, gl_unsigned_byte, 1, sizeof(solid_vertex_t), at(from + offsetof(solid_vertex_t, look)));
+      break;
     }
   }
 
-  // Waits for the frame two before this one, so that a program that shows nothing, and so is held up by no
+  // Waits for the oldest frame still in flight, so that a program that shows nothing, and so is held up by no
   // display, cannot get ahead of the GPU without end and leave everything it destroyed waiting.
   result_t<void> pace()
   {
@@ -1232,8 +1377,10 @@ private:
   GLsync _fences[frames_in_flight]{};
   std::size_t _frame = 0;
 
-  GLuint _programs[3]{};
-  GLuint _vertex_arrays[3]{};
+  // By shape_t.
+  GLuint _programs[shapes]{};
+  GLuint _vertex_arrays[shapes]{};
+  GLuint _sampler = 0;
 };
 
 result_t<std::unique_ptr<gl_device_t>> open_on(std::shared_ptr<core_t> core, const gl_get_proc_t &get_proc)
