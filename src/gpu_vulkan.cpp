@@ -33,79 +33,78 @@ namespace tessera::gpu
 {
 namespace
 {
-#define TESSERA_INSTANCE_FUNCTIONS(X)                                                                                                                                                                  \
-  X(vkDestroyInstance)                                                                                                                                                                                 \
-  X(vkEnumeratePhysicalDevices)                                                                                                                                                                        \
-  X(vkGetPhysicalDeviceProperties)                                                                                                                                                                     \
-  X(vkGetPhysicalDeviceFeatures)                                                                                                                                                                       \
-  X(vkGetPhysicalDeviceMemoryProperties)                                                                                                                                                               \
-  X(vkGetPhysicalDeviceQueueFamilyProperties)                                                                                                                                                          \
-  X(vkEnumerateDeviceExtensionProperties)                                                                                                                                                              \
-  X(vkCreateDevice)                                                                                                                                                                                    \
+#define TESSERA_INSTANCE_FUNCTIONS(X)                                                                                                                                                                                      \
+  X(vkDestroyInstance)                                                                                                                                                                                                     \
+  X(vkEnumeratePhysicalDevices)                                                                                                                                                                                            \
+  X(vkGetPhysicalDeviceProperties)                                                                                                                                                                                         \
+  X(vkGetPhysicalDeviceMemoryProperties)                                                                                                                                                                                   \
+  X(vkGetPhysicalDeviceQueueFamilyProperties)                                                                                                                                                                              \
+  X(vkEnumerateDeviceExtensionProperties)                                                                                                                                                                                  \
+  X(vkCreateDevice)                                                                                                                                                                                                        \
   X(vkGetDeviceProcAddr)
 
-#define TESSERA_DEVICE_FUNCTIONS(X)                                                                                                                                                                    \
-  X(vkDestroyDevice)                                                                                                                                                                                   \
-  X(vkDeviceWaitIdle)                                                                                                                                                                                  \
-  X(vkGetDeviceQueue)                                                                                                                                                                                  \
-  X(vkQueueSubmit)                                                                                                                                                                                     \
-  X(vkAllocateMemory)                                                                                                                                                                                  \
-  X(vkFreeMemory)                                                                                                                                                                                      \
-  X(vkMapMemory)                                                                                                                                                                                       \
-  X(vkCreateBuffer)                                                                                                                                                                                    \
-  X(vkDestroyBuffer)                                                                                                                                                                                   \
-  X(vkGetBufferMemoryRequirements)                                                                                                                                                                     \
-  X(vkBindBufferMemory)                                                                                                                                                                                \
-  X(vkCreateImage)                                                                                                                                                                                     \
-  X(vkDestroyImage)                                                                                                                                                                                    \
-  X(vkGetImageMemoryRequirements)                                                                                                                                                                      \
-  X(vkBindImageMemory)                                                                                                                                                                                 \
-  X(vkCreateImageView)                                                                                                                                                                                 \
-  X(vkDestroyImageView)                                                                                                                                                                                \
-  X(vkCreateSampler)                                                                                                                                                                                   \
-  X(vkDestroySampler)                                                                                                                                                                                  \
-  X(vkCreateRenderPass)                                                                                                                                                                                \
-  X(vkDestroyRenderPass)                                                                                                                                                                               \
-  X(vkCreateFramebuffer)                                                                                                                                                                               \
-  X(vkDestroyFramebuffer)                                                                                                                                                                              \
-  X(vkCreateShaderModule)                                                                                                                                                                              \
-  X(vkDestroyShaderModule)                                                                                                                                                                             \
-  X(vkCreateDescriptorSetLayout)                                                                                                                                                                       \
-  X(vkDestroyDescriptorSetLayout)                                                                                                                                                                      \
-  X(vkCreateDescriptorPool)                                                                                                                                                                            \
-  X(vkDestroyDescriptorPool)                                                                                                                                                                           \
-  X(vkAllocateDescriptorSets)                                                                                                                                                                          \
-  X(vkFreeDescriptorSets)                                                                                                                                                                              \
-  X(vkUpdateDescriptorSets)                                                                                                                                                                            \
-  X(vkCreatePipelineLayout)                                                                                                                                                                            \
-  X(vkDestroyPipelineLayout)                                                                                                                                                                           \
-  X(vkCreateGraphicsPipelines)                                                                                                                                                                         \
-  X(vkDestroyPipeline)                                                                                                                                                                                 \
-  X(vkCreateCommandPool)                                                                                                                                                                               \
-  X(vkDestroyCommandPool)                                                                                                                                                                              \
-  X(vkResetCommandPool)                                                                                                                                                                                \
-  X(vkAllocateCommandBuffers)                                                                                                                                                                          \
-  X(vkBeginCommandBuffer)                                                                                                                                                                              \
-  X(vkEndCommandBuffer)                                                                                                                                                                                \
-  X(vkCreateFence)                                                                                                                                                                                     \
-  X(vkDestroyFence)                                                                                                                                                                                    \
-  X(vkResetFences)                                                                                                                                                                                     \
-  X(vkWaitForFences)                                                                                                                                                                                   \
-  X(vkCmdPipelineBarrier)                                                                                                                                                                              \
-  X(vkCmdCopyBuffer)                                                                                                                                                                                   \
-  X(vkCmdCopyBufferToImage)                                                                                                                                                                            \
-  X(vkCmdCopyImageToBuffer)                                                                                                                                                                            \
-  X(vkCmdClearColorImage)                                                                                                                                                                              \
-  X(vkCmdBeginRenderPass)                                                                                                                                                                              \
-  X(vkCmdEndRenderPass)                                                                                                                                                                                \
-  X(vkCmdBindPipeline)                                                                                                                                                                                 \
-  X(vkCmdBindDescriptorSets)                                                                                                                                                                           \
-  X(vkCmdBindVertexBuffers)                                                                                                                                                                            \
-  X(vkCmdBindIndexBuffer)                                                                                                                                                                              \
-  X(vkCmdPushConstants)                                                                                                                                                                                \
-  X(vkCmdSetViewport)                                                                                                                                                                                  \
-  X(vkCmdSetScissor)                                                                                                                                                                                   \
-  X(vkCmdDraw)                                                                                                                                                                                         \
+#define TESSERA_DEVICE_FUNCTIONS(X)                                                                                                                                                                                        \
+  X(vkDestroyDevice)                                                                                                                                                                                                       \
+  X(vkDeviceWaitIdle)                                                                                                                                                                                                      \
+  X(vkGetDeviceQueue)                                                                                                                                                                                                      \
+  X(vkQueueSubmit)                                                                                                                                                                                                         \
+  X(vkAllocateMemory)                                                                                                                                                                                                      \
+  X(vkFreeMemory)                                                                                                                                                                                                          \
+  X(vkMapMemory)                                                                                                                                                                                                           \
+  X(vkCreateBuffer)                                                                                                                                                                                                        \
+  X(vkDestroyBuffer)                                                                                                                                                                                                       \
+  X(vkGetBufferMemoryRequirements)                                                                                                                                                                                         \
+  X(vkBindBufferMemory)                                                                                                                                                                                                    \
+  X(vkCreateImage)                                                                                                                                                                                                         \
+  X(vkDestroyImage)                                                                                                                                                                                                        \
+  X(vkGetImageMemoryRequirements)                                                                                                                                                                                          \
+  X(vkBindImageMemory)                                                                                                                                                                                                     \
+  X(vkCreateImageView)                                                                                                                                                                                                     \
+  X(vkDestroyImageView)                                                                                                                                                                                                    \
+  X(vkCreateSampler)                                                                                                                                                                                                       \
+  X(vkDestroySampler)                                                                                                                                                                                                      \
+  X(vkCreateRenderPass)                                                                                                                                                                                                    \
+  X(vkDestroyRenderPass)                                                                                                                                                                                                   \
+  X(vkCreateFramebuffer)                                                                                                                                                                                                   \
+  X(vkDestroyFramebuffer)                                                                                                                                                                                                  \
+  X(vkCreateShaderModule)                                                                                                                                                                                                  \
+  X(vkDestroyShaderModule)                                                                                                                                                                                                 \
+  X(vkCreateDescriptorSetLayout)                                                                                                                                                                                           \
+  X(vkDestroyDescriptorSetLayout)                                                                                                                                                                                          \
+  X(vkCreateDescriptorPool)                                                                                                                                                                                                \
+  X(vkDestroyDescriptorPool)                                                                                                                                                                                               \
+  X(vkAllocateDescriptorSets)                                                                                                                                                                                              \
+  X(vkFreeDescriptorSets)                                                                                                                                                                                                  \
+  X(vkUpdateDescriptorSets)                                                                                                                                                                                                \
+  X(vkCreatePipelineLayout)                                                                                                                                                                                                \
+  X(vkDestroyPipelineLayout)                                                                                                                                                                                               \
+  X(vkCreateGraphicsPipelines)                                                                                                                                                                                             \
+  X(vkDestroyPipeline)                                                                                                                                                                                                     \
+  X(vkCreateCommandPool)                                                                                                                                                                                                   \
+  X(vkDestroyCommandPool)                                                                                                                                                                                                  \
+  X(vkResetCommandPool)                                                                                                                                                                                                    \
+  X(vkAllocateCommandBuffers)                                                                                                                                                                                              \
+  X(vkBeginCommandBuffer)                                                                                                                                                                                                  \
+  X(vkEndCommandBuffer)                                                                                                                                                                                                    \
+  X(vkCreateFence)                                                                                                                                                                                                         \
+  X(vkDestroyFence)                                                                                                                                                                                                        \
+  X(vkResetFences)                                                                                                                                                                                                         \
+  X(vkWaitForFences)                                                                                                                                                                                                       \
+  X(vkCmdPipelineBarrier)                                                                                                                                                                                                  \
+  X(vkCmdCopyBuffer)                                                                                                                                                                                                       \
+  X(vkCmdCopyBufferToImage)                                                                                                                                                                                                \
+  X(vkCmdCopyImageToBuffer)                                                                                                                                                                                                \
+  X(vkCmdClearColorImage)                                                                                                                                                                                                  \
+  X(vkCmdBeginRenderPass)                                                                                                                                                                                                  \
+  X(vkCmdEndRenderPass)                                                                                                                                                                                                    \
+  X(vkCmdBindPipeline)                                                                                                                                                                                                     \
+  X(vkCmdBindDescriptorSets)                                                                                                                                                                                               \
+  X(vkCmdBindVertexBuffers)                                                                                                                                                                                                \
+  X(vkCmdBindIndexBuffer)                                                                                                                                                                                                  \
+  X(vkCmdPushConstants)                                                                                                                                                                                                    \
+  X(vkCmdSetViewport)                                                                                                                                                                                                      \
+  X(vkCmdSetScissor)                                                                                                                                                                                                       \
+  X(vkCmdDraw)                                                                                                                                                                                                             \
   X(vkCmdDrawIndexed)
 
 constexpr VkFormat target_format = VK_FORMAT_R8G8B8A8_SRGB;
@@ -175,9 +174,9 @@ struct core_t
 
   result_t<void> load_instance()
   {
-#define X(function)                                                                                                                                                                                    \
-  function = reinterpret_cast<PFN_##function>(get_proc(instance, #function));                                                                                                                          \
-  if (!function)                                                                                                                                                                                       \
+#define X(function)                                                                                                                                                                                                        \
+  function = reinterpret_cast<PFN_##function>(get_proc(instance, #function));                                                                                                                                              \
+  if (!function)                                                                                                                                                                                                           \
     return std::unexpected("the Vulkan loader has no " #function);
     TESSERA_INSTANCE_FUNCTIONS(X)
 #undef X
@@ -186,9 +185,9 @@ struct core_t
 
   result_t<void> load_device()
   {
-#define X(function)                                                                                                                                                                                    \
-  function = reinterpret_cast<PFN_##function>(vkGetDeviceProcAddr(device, #function));                                                                                                                 \
-  if (!function)                                                                                                                                                                                       \
+#define X(function)                                                                                                                                                                                                        \
+  function = reinterpret_cast<PFN_##function>(vkGetDeviceProcAddr(device, #function));                                                                                                                                     \
+  if (!function)                                                                                                                                                                                                           \
     return std::unexpected("the Vulkan device has no " #function);
     TESSERA_DEVICE_FUNCTIONS(X)
 #undef X
@@ -295,10 +294,6 @@ result_t<void> make_device(core_t &core, bool shows)
   std::vector<const char *> extensions;
   for (const auto candidate : devices)
   {
-    VkPhysicalDeviceFeatures features;
-    core.vkGetPhysicalDeviceFeatures(candidate, &features);
-    if (!features.shaderClipDistance)
-      continue;
     std::uint32_t found = 0;
     core.vkEnumerateDeviceExtensionProperties(candidate, nullptr, &found, nullptr);
     std::vector<VkExtensionProperties> available(found);
@@ -333,14 +328,11 @@ result_t<void> make_device(core_t &core, bool shows)
   queue.queueFamilyIndex = core.family;
   queue.queueCount = 1;
   queue.pQueuePriorities = &priority;
-  VkPhysicalDeviceFeatures features{};
-  features.shaderClipDistance = VK_TRUE;
   VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   info.queueCreateInfoCount = 1;
   info.pQueueCreateInfos = &queue;
   info.enabledExtensionCount = std::uint32_t(extensions.size());
   info.ppEnabledExtensionNames = extensions.data();
-  info.pEnabledFeatures = &features;
   if (const auto result = core.vkCreateDevice(core.physical, &info, nullptr, &core.device); result != VK_SUCCESS)
     return failed("vkCreateDevice", result);
   if (auto loaded = core.load_device(); !loaded)

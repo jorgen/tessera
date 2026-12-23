@@ -1,11 +1,12 @@
-// A map in a window. vui gives the window, the controls and the input; tessera makes the Vulkan
+// A map in a window. vui gives the window, the controls and the input; tessera makes the
 // device, lends it to vui, and draws the map into a picture that vui shows as a texture.
 //
 //   tessera_viewer [<lat> <lon> <zoom> [milliseconds]]
 //
 // Drag to move, wheel to zoom, drag with the right button to turn. With a number of milliseconds it
 // closes by itself. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
-// {z}, {x} and {y} in it, and TESSERA_APPLICATION what the program calls itself to that server.
+// {z}, {x} and {y} in it, TESSERA_APPLICATION what the program calls itself to that server, and
+// TESSERA_API what to draw with: vulkan, gl, d3d11, d3d12 or metal.
 
 #include <algorithm>
 #include <chrono>
@@ -22,13 +23,14 @@
 
 #include <vio/operation/sleep.h>
 #include <vio/run.h>
-#include <vui/context.h>
 #include <vui/ui/ui.h>
 #include <vui/ui/widgets.h>
 #include <vui/vui.h>
 
-#include <tessera/gpu/vulkan.h>
+#include <tessera/gpu/api.h>
 #include <tessera/map.h>
+
+#include "viewer_gpu.h"
 
 using namespace std::chrono_literals;
 
@@ -38,8 +40,9 @@ namespace
 class painter_t
 {
 public:
-  painter_t(tessera::gpu::vulkan_device_t &device, tessera::map_t &map)
-    : _device(device)
+  painter_t(const viewer_gpu_t &gpu, tessera::map_t &map)
+    : _gpu(gpu)
+    , _device(*gpu.device)
     , _map(map)
   {
   }
@@ -68,9 +71,7 @@ public:
       }
       _target = *made;
       _size = view.size;
-      const auto shown = _device.view(_target);
-      picture = vui::vulkan_texture(shown.image_view, shown.format);
-      picture.keep = shown.keep;
+      picture = _gpu.picture(_target);
     }
     if (auto drawn = _map.render(_target, view))
     {
@@ -98,7 +99,8 @@ public:
   std::function<void()> on_missing;
 
 private:
-  tessera::gpu::vulkan_device_t &_device;
+  const viewer_gpu_t &_gpu;
+  tessera::gpu::device_t &_device;
   tessera::map_t &_map;
   tessera::gpu::target_t _target;
   tessera::gpu::extent_t _size;
@@ -152,12 +154,13 @@ struct viewer_t
                         vui::at_t{.x = 12,
                                   .y = 12,
                                   .children = {vui::column_t{.gap = 6,
-                                                             .children = {
-                                                               vui::mount(closer, {.label = "+"}),
-                                                               vui::mount(further, {.label = "\u2212"}),
-                                                               vui::mount(north, {.label = "North"}),
-                                                               vui::mount(theme, {.label = dark ? "Light" : "Dark"}),
-                                                             }}}},
+                                                             .children =
+                                                               {
+                                                                 vui::mount(closer, {.label = "+"}),
+                                                                 vui::mount(further, {.label = "\u2212"}),
+                                                                 vui::mount(north, {.label = "North"}),
+                                                                 vui::mount(theme, {.label = dark ? "Light" : "Dark"}),
+                                                               }}}},
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::start, .align_y = vui::align_t::end, .children = {note(std::move(status))}},
                         // The licence of the data asks for this to be shown.
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::end, .align_y = vui::align_t::end, .children = {note("\u00a9 OpenStreetMap contributors")}},
@@ -333,20 +336,26 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     std::println(stderr, "no display: {}", display.error().msg);
     co_return 1;
   }
-  const auto extensions = vui::vulkan_required_instance_extensions(*display);
-  auto device = tessera::gpu::create_vulkan_device({.instance_extensions = extensions});
-  if (!device)
+  auto window = vui::window_t::create(*display, {.title = "tessera", .size = {1100, 750}});
+  if (!window)
   {
-    std::println(stderr, "{}", device.error());
+    std::println(stderr, "no window: {}", window.error().msg);
     co_return 1;
   }
+  auto gpu = co_await make_viewer_gpu(*display, *window, tessera::gpu::api_from_environment());
+  if (!gpu)
+  {
+    std::println(stderr, "{}", gpu.error());
+    co_return 1;
+  }
+  std::println("{}", gpu->device->name());
   tessera::http_source_config_t from;
   if (const char *url = std::getenv("TESSERA_TILES"))
     from.url = url;
   if (const char *name = std::getenv("TESSERA_APPLICATION"))
     from.application = name;
   const auto source = tessera::make_http_source(loop, from);
-  auto map = tessera::map_t::create(loop, **device, *source);
+  auto map = tessera::map_t::create(loop, *gpu->device, *source);
   if (!map)
   {
     std::println(stderr, "{}", map.error());
@@ -357,30 +366,17 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   tessera::frame_t last;
   std::size_t frames = 0;
   {
-    auto window = vui::window_t::create(*display, {.title = "tessera", .size = {1100, 750}});
-    if (!window)
-    {
-      std::println(stderr, "no window: {}", window.error().msg);
-      co_return 1;
-    }
     auto closing = close_when_asked(loop, *window, options.limit);
-    painter_t painter(**device, **map);
+    painter_t painter(*gpu, **map);
     viewer_t viewer;
     viewer.painter = &painter;
     viewer.camera = options.camera;
     vui::run_config_t config;
-    const auto lent = (*device)->handles();
-    config.api = vui::render_api_t::vulkan;
-    config.vulkan_device = vui::vulkan_device_t{.instance = lent.instance,
-                                                .physical_device = lent.physical_device,
-                                                .device = lent.device,
-                                                .queue = lent.queue,
-                                                .queue_family = lent.queue_family,
-                                                .get_instance_proc_addr = lent.get_instance_proc_addr};
-    config.on_renderer = [&ours](std::string_view what)
+    gpu->lend(config);
+    config.on_renderer = [&ours, asked = tessera::gpu::name_of(gpu->api)](std::string_view what)
     {
       std::println("renderer: {}", what);
-      ours = what.starts_with("vulkan:");
+      ours = what.starts_with(asked);
     };
     co_await vui::run(*window, viewer, std::move(config));
     co_await std::move(closing);
@@ -390,7 +386,7 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   co_await (*map)->close();
   std::println("{} frames; the last had {} tiles, {} draws, {} labels, {} missing; {} loads failed", frames, last.tiles, last.draws, last.labels, last.missing, last.failed);
   // Any other renderer would have shown an empty box.
-  co_return ours && last.tiles > 0 ? 0 : 1;
+  co_return ours &&last.tiles > 0 ? 0 : 1;
 }
 } // namespace
 

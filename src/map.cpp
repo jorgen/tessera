@@ -337,6 +337,8 @@ struct map_t::impl_t
       draw.count = std::uint32_t(labels.glyphs.size());
       draw.texture = glyphs;
       draw.constants.spread = float(text_engine_t::spread_texels);
+      draw.constants.atlas[0] = float(text_engine_t::atlas_extent.width);
+      draw.constants.atlas[1] = float(text_engine_t::atlas_extent.height);
     }
     if (auto done = device.render(target, style->background, draws); !done)
       return std::unexpected(done.error());

@@ -54,6 +54,6 @@ public:
 // An instance and a device of its own. TESSERA_VULKAN_VALIDATE=1 turns on the validation layer,
 // where it is installed, and prints what it says.
 [[nodiscard]] result_t<std::unique_ptr<vulkan_device_t>> create_vulkan_device(const vulkan_config_t &config = {});
-// On a device the program has. It must have been made with the shaderClipDistance feature.
+// On a device the program has.
 [[nodiscard]] result_t<std::unique_ptr<vulkan_device_t>> create_vulkan_device(const vulkan_handles_t &shared);
 } // namespace tessera::gpu

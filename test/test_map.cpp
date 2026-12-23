@@ -81,19 +81,20 @@ vio::task_t<frame_t> settle(vio::event_loop_t &loop, map_t &map, gpu::target_t t
 template <typename Function>
 void with_map(map_config_t config, Function function)
 {
-  const auto device = test_device();
-  if (!device)
-    return;
-  vio::run(
-    [&](vio::event_loop_t &loop) -> vio::task_t<void>
+  on_each_device(
+    [&](gpu::device_t &device)
     {
-      fake_source_t source(loop);
-      auto map = map_t::create(loop, *device, source, std::move(config));
-      REQUIRE_MESSAGE(map, (map ? "" : map.error()));
-      const auto target = device->create_target({512, 512});
-      REQUIRE(target);
-      co_await function(loop, *device, source, **map, *target);
-      co_await (*map)->close();
+      vio::run(
+        [&](vio::event_loop_t &loop) -> vio::task_t<void>
+        {
+          fake_source_t source(loop);
+          auto map = map_t::create(loop, device, source, config);
+          REQUIRE_MESSAGE(map, (map ? "" : map.error()));
+          const auto target = device.create_target({512, 512});
+          REQUIRE(target);
+          co_await function(loop, device, source, **map, *target);
+          co_await (*map)->close();
+        });
     });
 }
 
@@ -107,7 +108,7 @@ std::array<int, 3> pixel(const std::vector<std::uint8_t> &picture, int x, int y)
 TEST_CASE("map: tiles are loaded, drawn where they are, and named")
 {
   with_map({},
-           [](vio::event_loop_t &loop, gpu::vulkan_device_t &device, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           [](vio::event_loop_t &loop, gpu::device_t &device, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              // The tile 6/33/18 fills the picture.
              const view_t view{.center = {33.5 / 64, 18.5 / 64}, .zoom = 6, .size = {512, 512}};
@@ -144,7 +145,7 @@ TEST_CASE("map: tiles are loaded, drawn where they are, and named")
 TEST_CASE("map: a missing tile is stood in for, from outside and inside")
 {
   with_map({},
-           [](vio::event_loop_t &loop, gpu::vulkan_device_t &device, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           [](vio::event_loop_t &loop, gpu::device_t &device, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              const view_t away{.center = {33.5 / 64, 18.5 / 64}, .zoom = 6, .size = {512, 512}};
              (void)co_await settle(loop, map, target, away);
@@ -171,7 +172,7 @@ TEST_CASE("map: a missing tile is stood in for, from outside and inside")
 TEST_CASE("map: a load that fails is tried again")
 {
   with_map({},
-           [](vio::event_loop_t &loop, gpu::vulkan_device_t &, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           [](vio::event_loop_t &loop, gpu::device_t &, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              source.failing = 1;
              source.most = 0;
@@ -189,7 +190,7 @@ TEST_CASE("map: what is not shown goes when there is too much")
   map_config_t config;
   config.gpu_bytes = 1; // nothing but what is drawn
   with_map(std::move(config),
-           [](vio::event_loop_t &loop, gpu::vulkan_device_t &device, fake_source_t &, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           [](vio::event_loop_t &loop, gpu::device_t &device, fake_source_t &, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              for (int i = 0; i < 5; ++i)
              {
@@ -203,7 +204,7 @@ TEST_CASE("map: what is not shown goes when there is too much")
 TEST_CASE("map: closing while everything is loading")
 {
   with_map({},
-           [](vio::event_loop_t &, gpu::vulkan_device_t &, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           [](vio::event_loop_t &, gpu::device_t &, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              source.slow = 1h;
              REQUIRE(map.render(target, {.center = {0.53, 0.53}, .zoom = 4, .size = {512, 512}, .scale = 0.25}));

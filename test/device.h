@@ -3,17 +3,26 @@
 #include <doctest/doctest.h>
 
 #include <memory>
+#include <string>
+#include <vector>
 
-#include "tessera/gpu/vulkan.h"
+#include "tessera/gpu/api.h"
 
-// The machine's own Vulkan device, or null where there is none, which the test then says.
-inline std::unique_ptr<tessera::gpu::vulkan_device_t> test_device()
+// Runs `test` on a device of every API of this build, and says which has none. TESSERA_API picks one.
+template <typename Function>
+void on_each_device(Function &&test)
 {
-  auto device = tessera::gpu::create_vulkan_device();
-  if (!device)
+  const auto only = tessera::gpu::api_from_environment();
+  for (const auto api : tessera::gpu::built_apis())
   {
-    MESSAGE("skipped, with no device: " << device.error());
-    return nullptr;
+    if (only != tessera::gpu::api_t::automatic && only != api)
+      continue;
+    auto device = tessera::gpu::create_device(api);
+    const std::string name(tessera::gpu::name_of(api));
+    CAPTURE(name);
+    if (device)
+      test(**device);
+    else
+      MESSAGE(name << " skipped, with no device: " << device.error());
   }
-  return std::move(*device);
 }

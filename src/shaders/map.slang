@@ -1,6 +1,15 @@
-// The three things a map is made of (tessera/gpu/gpu.h). The compiled SPIR-V is committed as
-// map_spirv.h; `cmake --build <dir> --target tessera_shaders` makes it again, with
-// -DTESSERA_FETCH_SLANG=ON. The attribute locations and the constants are what a backend binds.
+// The three things a map is made of (tessera/gpu/gpu.h), for every API. What it compiles to is
+// committed as map_spirv.h, map_dxbc.h, map_glsl.h, map_msl.h and map_wgsl.h; the target
+// tessera_shaders makes them again (CLAUDE.md). The attribute locations and the constants are what a
+// backend binds.
+//
+// What the APIs differ in is set where they are compiled (CMakeLists.txt):
+//   TESSERA_CLIP_Y_UP   clip space has y up: Direct3D, Metal and WebGPU. GL has too, but a picture's
+//                       first row is its bottom one, so left as it is it comes out the right way up.
+//   TESSERA_VERTEX_ID   the semantic of the vertex's number.
+#ifndef TESSERA_VERTEX_ID
+#define TESSERA_VERTEX_ID SV_VertexID
+#endif
 
 struct Constants
 {
@@ -13,6 +22,9 @@ struct Constants
     float dash;
     float gap;
     float spread;
+    float soft;
+    float unused;
+    float2 atlas;
 };
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
 
@@ -25,22 +37,31 @@ float2 to_pixels(float2 p)
 
 float4 to_clip_space(float2 pixel)
 {
-    return float4(pixel / constants.target * 2.0 - 1.0, 0.0, 1.0);
+    const float2 p = pixel / constants.target * 2.0 - 1.0;
+#if defined(TESSERA_CLIP_Y_UP)
+    return float4(p.x, -p.y, 0.0, 1.0);
+#else
+    return float4(p, 0.0, 1.0);
+#endif
 }
 
-// How far inside each side of the clip rectangle a point is. The rasterizer cuts where one of these
-// is below zero, so a tile that stands in for part of another ends exactly where its neighbour
-// starts, turned or not.
-float[4] clip_distances(float2 p)
+// How far inside each side of the clip rectangle a point is. A pixel whose middle is outside one is
+// dropped, so a tile that stands in for part of another ends exactly where its neighbour starts,
+// turned or not. Not SV_ClipDistance: WebGPU need not have it, and slangc writes it wrong for Metal.
+float4 inside_of(float2 p)
 {
-    const float2 low = p - constants.clip.xy;
-    const float2 high = constants.clip.zw - p;
-    return { low.x, low.y, high.x, high.y };
+    return float4(p - constants.clip.xy, constants.clip.zw - p);
+}
+
+void keep_inside(float4 inside)
+{
+    if (any(inside < 0.0))
+        discard;
 }
 
 float4 premultiplied_linear(float4 c)
 {
-    const float3 rgb = select(c.rgb <= 0.04045, c.rgb / 12.92, pow((c.rgb + 0.055) / 1.055, 2.4));
+    const float3 rgb = select(c.rgb <= 0.04045, c.rgb / 12.92, pow(abs(c.rgb + 0.055) / 1.055, 2.4));
     return float4(rgb * c.a, c.a);
 }
 
@@ -56,7 +77,7 @@ float2 corner_of(uint vertex)
 struct Fill
 {
     float4 position : SV_Position;
-    float clip[4] : SV_ClipDistance;
+    float4 inside : INSIDE;
     nointerpolation float4 color : COLOR;
 };
 
@@ -66,7 +87,7 @@ Fill fill_vertex([[vk::location(0)]] int2 position : POSITION)
     Fill out;
     const float2 p = float2(position);
     out.position = to_clip_space(to_pixels(p));
-    out.clip = clip_distances(p);
+    out.inside = inside_of(p);
     out.color = premultiplied_linear(constants.color);
     return out;
 }
@@ -74,6 +95,7 @@ Fill fill_vertex([[vk::location(0)]] int2 position : POSITION)
 [shader("fragment")]
 float4 fill_fragment(Fill v) : SV_Target
 {
+    keep_inside(v.inside);
     return v.color;
 }
 
@@ -82,7 +104,7 @@ float4 fill_fragment(Fill v) : SV_Target
 struct Line
 {
     float4 position : SV_Position;
-    float clip[4] : SV_ClipDistance;
+    float4 inside : INSIDE;
     float2 at : AT;                         // pixels along and across, from the start
     nointerpolation float2 size : SIZE;     // length and half width, pixels
     nointerpolation float along : ALONG;    // pixels of line before this segment
@@ -90,7 +112,7 @@ struct Line
 };
 
 [shader("vertex")]
-Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float along : ALONG, uint vertex : SV_VulkanVertexID)
+Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float along : ALONG, uint vertex : TESSERA_VERTEX_ID)
 {
     const float2 corner = corner_of(vertex);
     const float2 a = to_pixels(float2(ends.xy));
@@ -100,7 +122,7 @@ Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float
     const float2 side = float2(-forward.y, forward.x);
     // A line thinner than a pixel is drawn a pixel wide and fainter.
     const float half_width = max(constants.width, 1.0) * 0.5;
-    const float reach = half_width + 1.0;
+    const float reach = half_width + 1.0 + constants.soft;
     const float2 at = float2(lerp(-reach, len + reach, corner.x), lerp(-reach, reach, corner.y));
 
     // The matrix turns and scales evenly, so a pixel is the same number of units every way.
@@ -110,7 +132,7 @@ Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float
 
     Line out;
     out.position = to_clip_space(a + moved);
-    out.clip = clip_distances(float2(ends.xy) + back);
+    out.inside = inside_of(float2(ends.xy) + back);
     out.at = at;
     out.size = float2(len, half_width);
     out.along = along * scale;
@@ -121,9 +143,11 @@ Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float
 [shader("fragment")]
 float4 line_fragment(Line v) : SV_Target
 {
+    keep_inside(v.inside);
     const float past = max(max(-v.at.x, v.at.x - v.size.x), 0.0);
     const float distance = length(float2(past, v.at.y));
-    float coverage = saturate(v.size.y + 0.5 - distance);
+    // Sharp to a pixel, or fading out over `soft` more on each side of the edge.
+    float coverage = saturate((v.size.y + 0.5 + constants.soft - distance) / (1.0 + 2.0 * constants.soft));
     if (constants.dash > 0.0)
     {
         const float period = constants.dash + constants.gap;
@@ -146,7 +170,7 @@ struct Glyph
 
 [shader("vertex")]
 Glyph glyph_vertex([[vk::location(0)]] float4 pen_axis : PEN, [[vk::location(1)]] float4 box : BOX, [[vk::location(2)]] uint4 texels : TEXELS,
-                   [[vk::location(3)]] float4 color : COLOR, [[vk::location(4)]] float grow : GROW, uint vertex : SV_VulkanVertexID)
+                   [[vk::location(3)]] float4 color : COLOR, [[vk::location(4)]] float grow : GROW, uint vertex : TESSERA_VERTEX_ID)
 {
     const float2 corner = corner_of(vertex);
     const float2 p = box.xy + corner * box.zw;
@@ -162,9 +186,7 @@ Glyph glyph_vertex([[vk::location(0)]] float4 pen_axis : PEN, [[vk::location(1)]
 [shader("fragment")]
 float4 glyph_fragment(Glyph v) : SV_Target
 {
-    uint width, height;
-    glyphs.GetDimensions(width, height);
-    const float value = glyphs.SampleLevel(v.texel / float2(float(width), float(height)), 0.0);
+    const float value = glyphs.SampleLevel(v.texel / constants.atlas, 0.0);
     const float distance = (value - 128.0 / 255.0) * (255.0 / 127.0) * constants.spread * v.distance.x + v.distance.y;
     return v.color * saturate(distance + 0.5);
 }

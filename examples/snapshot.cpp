@@ -2,7 +2,8 @@
 //
 //   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [dark]]]]
 //
-// TESSERA_TILES is another place to get tiles from: a URL with {z}, {x} and {y} in it.
+// TESSERA_TILES is another place to get tiles from: a URL with {z}, {x} and {y} in it. TESSERA_API is
+// what to draw with: vulkan, gl, d3d11, d3d12 or metal.
 
 #include <chrono>
 #include <cstdio>
@@ -15,7 +16,7 @@
 #include <vio/operation/sleep.h>
 #include <vio/run.h>
 
-#include <tessera/gpu/vulkan.h>
+#include <tessera/gpu/api.h>
 #include <tessera/map.h>
 
 using namespace std::chrono_literals;
@@ -99,7 +100,7 @@ int main(int argc, char **argv)
   options.view.normalize();
   options.dark = argc > 9 && std::string_view(argv[9]) == "dark";
 
-  auto device = tessera::gpu::create_vulkan_device();
+  auto device = tessera::gpu::create_device(tessera::gpu::api_from_environment());
   if (!device)
   {
     std::println(stderr, "{}", device.error());

@@ -100,10 +100,10 @@ struct glyph_t
 {
   float pen[2] = {};
   float axis[2] = {1, 0};
-  float box[4] = {}; // left, top, width, height
-  std::uint16_t texels[4] = {}; // left, top, width, height
+  float box[4] = {};                   // left, top, width, height
+  std::uint16_t texels[4] = {};        // left, top, width, height
   std::array<std::uint8_t, 4> color{}; // sRGB, straight alpha
-  float grow = 0; // pixels of the target the outline is moved out by: a halo
+  float grow = 0;                      // pixels of the target the outline is moved out by: a halo
 };
 static_assert(sizeof(glyph_t) == 48);
 
@@ -135,8 +135,13 @@ struct constants_t
   float gap = 0;
   // glyph: how far from the outline the texture reaches, in texels.
   float spread = 0;
+  // line: how many pixels its edges fade over beyond the one that smooths them. 0 is a sharp line.
+  float soft = 0;
+  float unused = 0;
+  // glyph: the size of its texture.
+  float atlas[2] = {1, 1};
 };
-static_assert(sizeof(constants_t) == 80);
+static_assert(sizeof(constants_t) == 96);
 
 struct draw_t
 {
@@ -159,6 +164,19 @@ struct stats_t
 
 template <typename T>
 using result_t = std::expected<T, std::string>;
+
+// The backends. Each has a header of its own here, for a program that shares a device with something
+// else; api.h makes one from its name.
+enum class api_t : std::uint8_t
+{
+  automatic,
+  vulkan,
+  gl,
+  d3d11,
+  d3d12,
+  metal,
+  webgpu,
+};
 
 class device_t
 {
