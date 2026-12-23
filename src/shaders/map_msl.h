@@ -25,6 +25,7 @@ struct Constants_0
 };
 
 
+
 struct KernelContext_0
 {
     Constants_0 constant* constants_0;
@@ -270,7 +271,7 @@ struct pixelInput_2
 
     (&kernelContext_5)->glyphs_sampler_0 = glyphs_sampler_3;
 
-    pixelOutput_2 _S15 = { _S14.color_3 * float4(saturate((((glyphs_texture_3).sample((glyphs_sampler_3), (_S14.texel_0 / constants_3->atlas_0), level((0.0f))).x) - 0.50196081399917603f) * 2.0078740119934082f * constants_3->spread_0 * _S14.distance_0.x + _S14.distance_0.y + 0.5f))  };
+    pixelOutput_2 _S15 = { _S14.color_3 * float4(saturate((((glyphs_texture_3).sample((glyphs_sampler_3), (_S14.texel_0 / constants_3->atlas_0), level((0.0f)))).x - 0.50196081399917603f) * 2.0078740119934082f * constants_3->spread_0 * _S14.distance_0.x + _S14.distance_0.y + 0.5f))  };
 
 
 
@@ -278,121 +279,334 @@ struct pixelInput_2
 }
 
 
+float4 scene_place_0(float3 p_3, KernelContext_0 thread* kernelContext_6)
+{
+    return kernelContext_6->constants_0->transform_0 * float4(p_3.x)  + float4(kernelContext_6->constants_0->offset_0, kernelContext_6->constants_0->target_0) * float4(p_3.y)  + kernelContext_6->constants_0->clip_0 * float4(p_3.z)  + kernelContext_6->constants_0->color_0;
+}
+
+float4 to_scene_clip_space_0(float4 p_4)
+{
+
+    thread float4 _S16 = p_4;
+
+
+    _S16.y = - p_4.y;
+
+    return _S16;
+}
+
+
+float4 own_first_0(KernelContext_0 thread* kernelContext_7)
+{
+    return float4(kernelContext_7->constants_0->width_0, kernelContext_7->constants_0->dash_0, kernelContext_7->constants_0->gap_0, kernelContext_7->constants_0->spread_0);
+}
+
+float4 own_last_0(KernelContext_0 thread* kernelContext_8)
+{
+    return float4(kernelContext_8->constants_0->soft_0, kernelContext_8->constants_0->form_0, kernelContext_8->constants_0->atlas_0);
+}
+
+
+float3 facing_0(float4 look_0)
+{
+    return look_0.xyz * float3(2.0078740119934082f)  - float3(1.0078740119934082f) ;
+}
+
+
+
+float lit_0(float3 normal_0)
+{
+
+    return max(dot(normalize(normal_0), float3(-0.5f, -0.5f, 0.70710676908493042f)), 0.0f) / 0.70710676908493042f;
+}
+
+
+struct pixelOutput_3
+{
+    float4 output_3 [[color(0)]];
+};
+
+
+struct pixelInput_3
+{
+    float2 at_1 [[user(AT)]];
+    float away_0 [[user(AWAY)]];
+    float3 normal_1 [[user(NORMAL)]];
+};
+
+
+[[fragment]] pixelOutput_3 ground_fragment(pixelInput_3 _S17 [[stage_in]], float4 position_3 [[position]], Constants_0 constant* constants_4 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_4 [[texture(0)]], sampler glyphs_sampler_4 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_9;
+
+    (&kernelContext_9)->constants_0 = constants_4;
+
+    (&kernelContext_9)->glyphs_texture_0 = glyphs_texture_4;
+
+    (&kernelContext_9)->glyphs_sampler_0 = glyphs_sampler_4;
+
+
+
+    float2 across_0 = dfdx(_S17.at_1);
+    float2 down_0 = dfdy(_S17.at_1);
+    bool _S18 = (dot(across_0, across_0)) > (dot(down_0, down_0));
+
+    float2 longer_0;
+
+    if(_S18)
+    {
+
+        longer_0 = across_0;
+
+    }
+    else
+    {
+
+        longer_0 = down_0;
+
+    }
+
+    float2 shorter_0;
+    if(_S18)
+    {
+
+        shorter_0 = down_0;
+
+    }
+    else
+    {
+
+        shorter_0 = across_0;
+
+    }
+    float2 _S19 = longer_0 * float2((1.0f - length(shorter_0) / max(length(longer_0), 9.999999960041972e-13f))) ;
+    float4 _S20 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    int i_0 = int(0);
+
+    float4 color_4 = _S20;
+    for(;;)
+    {
+
+        if(i_0 < int(6))
+        {
+        }
+        else
+        {
+
+            break;
+        }
+
+        float4 color_5 = color_4 + (((&kernelContext_9)->glyphs_texture_0).sample(((&kernelContext_9)->glyphs_sampler_0), (_S17.at_1 + _S19 * float2(((float(i_0) + 0.5f) / 6.0f - 0.5f)) ), level((0.0f))));
+
+        i_0 = i_0 + int(1);
+
+        color_4 = color_5;
+
+    }
+
+    float4 color_6 = color_4 / float4(6.0f) ;
+    float _S21 = min(lit_0(_S17.normal_1), 1.25f);
+
+    float4 _S22 = own_last_0(&kernelContext_9);
+    float ends_0 = _S22.z;
+    float4 _S23 = float4(color_6.xyz * float3(mix(1.0f, _S21, _S22.w)) , color_6.w);
+
+    float _S24;
+
+    if(ends_0 > 0.0f)
+    {
+
+        _S24 = saturate((ends_0 - _S17.away_0) / (ends_0 * 0.12999999523162842f));
+
+    }
+    else
+    {
+
+        _S24 = 1.0f;
+
+    }
+
+    pixelOutput_3 _S25 = { _S23 * float4(_S24)  };
+
+    return _S25;
+}
+
+
+struct pixelOutput_4
+{
+    float4 output_4 [[color(0)]];
+};
+
+
+struct pixelInput_4
+{
+    float4 color_7 [[user(COLOR)]];
+};
+
+
+[[fragment]] pixelOutput_4 solid_fragment(pixelInput_4 _S26 [[stage_in]], float4 position_4 [[position]], Constants_0 constant* constants_5 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_5 [[texture(0)]], sampler glyphs_sampler_5 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_10;
+
+    (&kernelContext_10)->constants_0 = constants_5;
+
+    (&kernelContext_10)->glyphs_texture_0 = glyphs_texture_5;
+
+    (&kernelContext_10)->glyphs_sampler_0 = glyphs_sampler_5;
+
+    pixelOutput_4 _S27 = { _S26.color_7 };
+
+    return _S27;
+}
+
+
+struct pixelOutput_5
+{
+    float4 output_5 [[color(0)]];
+};
+
+
+struct pixelInput_5
+{
+    [[flat]] float4 color_8 [[user(COLOR)]];
+};
+
+
+[[fragment]] pixelOutput_5 point_fragment(pixelInput_5 _S28 [[stage_in]], float4 position_5 [[position]], Constants_0 constant* constants_6 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_6 [[texture(0)]], sampler glyphs_sampler_6 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_11;
+
+    (&kernelContext_11)->constants_0 = constants_6;
+
+    (&kernelContext_11)->glyphs_texture_0 = glyphs_texture_6;
+
+    (&kernelContext_11)->glyphs_sampler_0 = glyphs_sampler_6;
+
+    pixelOutput_5 _S29 = { _S28.color_8 };
+
+    return _S29;
+}
+
+
 struct fill_vertex_Result_0
 {
-    float4 position_3 [[position]];
+    float4 position_6 [[position]];
     float4 inside_3 [[user(INSIDE)]];
-    float4 color_4 [[user(COLOR)]];
+    float4 color_9 [[user(COLOR)]];
 };
 
 
 struct vertexInput_0
 {
-    int2 position_4 [[attribute(0)]];
+    int2 position_7 [[attribute(0)]];
 };
 
 
 struct Fill_0
 {
-    float4 position_5;
+    float4 position_8;
     float4 inside_4;
-    [[flat]] float4 color_5;
+    [[flat]] float4 color_10;
 };
 
 
-[[vertex]] fill_vertex_Result_0 fill_vertex(vertexInput_0 _S16 [[stage_in]], Constants_0 constant* constants_4 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_4 [[texture(0)]], sampler glyphs_sampler_4 [[sampler(0)]])
+[[vertex]] fill_vertex_Result_0 fill_vertex(vertexInput_0 _S30 [[stage_in]], Constants_0 constant* constants_7 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_7 [[texture(0)]], sampler glyphs_sampler_7 [[sampler(0)]])
 {
 
-    thread KernelContext_0 kernelContext_6;
+    thread KernelContext_0 kernelContext_12;
 
-    (&kernelContext_6)->constants_0 = constants_4;
+    (&kernelContext_12)->constants_0 = constants_7;
 
-    (&kernelContext_6)->glyphs_texture_0 = glyphs_texture_4;
+    (&kernelContext_12)->glyphs_texture_0 = glyphs_texture_7;
 
-    (&kernelContext_6)->glyphs_sampler_0 = glyphs_sampler_4;
+    (&kernelContext_12)->glyphs_sampler_0 = glyphs_sampler_7;
 
-    float2 _S17 = float2(_S16.position_4);
+    float2 _S31 = float2(_S30.position_7);
 
     thread Fill_0 out_0;
 
-    float2 _S18 = to_pixels_0(_S17, &kernelContext_6);
+    float2 _S32 = to_pixels_0(_S31, &kernelContext_12);
 
-    float4 _S19 = to_clip_space_0(_S18, &kernelContext_6);
+    float4 _S33 = to_clip_space_0(_S32, &kernelContext_12);
 
-    (&out_0)->position_5 = _S19;
+    (&out_0)->position_8 = _S33;
 
-    float4 _S20 = inside_of_0(_S17, &kernelContext_6);
-    (&out_0)->inside_4 = _S20;
-    (&out_0)->color_5 = premultiplied_linear_0((&kernelContext_6)->constants_0->color_0);
+    float4 _S34 = inside_of_0(_S31, &kernelContext_12);
+    (&out_0)->inside_4 = _S34;
+    (&out_0)->color_10 = premultiplied_linear_0((&kernelContext_12)->constants_0->color_0);
 
-    thread fill_vertex_Result_0 _S21;
+    thread fill_vertex_Result_0 _S35;
 
-    (&_S21)->position_3 = out_0.position_5;
+    (&_S35)->position_6 = out_0.position_8;
 
-    (&_S21)->inside_3 = out_0.inside_4;
+    (&_S35)->inside_3 = out_0.inside_4;
 
-    (&_S21)->color_4 = out_0.color_5;
+    (&_S35)->color_9 = out_0.color_10;
 
-    return _S21;
+    return _S35;
 }
 
 
 struct line_vertex_Result_0
 {
-    float4 position_6 [[position]];
+    float4 position_9 [[position]];
     float4 inside_5 [[user(INSIDE)]];
-    float2 at_1 [[user(AT)]];
+    float2 at_2 [[user(AT)]];
     float2 size_1 [[user(SIZE)]];
     float along_2 [[user(ALONG)]];
-    float4 color_6 [[user(COLOR)]];
+    float4 color_11 [[user(COLOR)]];
 };
 
 
 struct vertexInput_1
 {
-    int4 ends_0 [[attribute(0)]];
+    int4 ends_1 [[attribute(0)]];
     float along_3 [[attribute(1)]];
 };
 
 
 struct Line_0
 {
-    float4 position_7;
+    float4 position_10;
     float4 inside_6;
-    float2 at_2;
+    float2 at_3;
     [[flat]] float2 size_2;
     [[flat]] float along_4;
-    [[flat]] float4 color_7;
+    [[flat]] float4 color_12;
 };
 
 
-[[vertex]] line_vertex_Result_0 line_vertex(vertexInput_1 _S22 [[stage_in]], uint vertex_1 [[vertex_id]], Constants_0 constant* constants_5 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_5 [[texture(0)]], sampler glyphs_sampler_5 [[sampler(0)]])
+[[vertex]] line_vertex_Result_0 line_vertex(vertexInput_1 _S36 [[stage_in]], uint vertex_1 [[vertex_id]], Constants_0 constant* constants_8 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_8 [[texture(0)]], sampler glyphs_sampler_8 [[sampler(0)]])
 {
 
-    thread KernelContext_0 kernelContext_7;
+    thread KernelContext_0 kernelContext_13;
 
-    (&kernelContext_7)->constants_0 = constants_5;
+    (&kernelContext_13)->constants_0 = constants_8;
 
-    (&kernelContext_7)->glyphs_texture_0 = glyphs_texture_5;
+    (&kernelContext_13)->glyphs_texture_0 = glyphs_texture_8;
 
-    (&kernelContext_7)->glyphs_sampler_0 = glyphs_sampler_5;
+    (&kernelContext_13)->glyphs_sampler_0 = glyphs_sampler_8;
 
     float2 corner_0 = corner_of_0(vertex_1);
-    float2 _S23 = float2(_S22.ends_0.xy);
+    float2 _S37 = float2(_S36.ends_1.xy);
 
-    float2 _S24 = to_pixels_0(_S23, &kernelContext_7);
+    float2 _S38 = to_pixels_0(_S37, &kernelContext_13);
 
-    float2 _S25 = to_pixels_0(float2(_S22.ends_0.zw), &kernelContext_7);
+    float2 _S39 = to_pixels_0(float2(_S36.ends_1.zw), &kernelContext_13);
 
-    float2 _S26 = _S25 - _S24;
+    float2 _S40 = _S39 - _S38;
 
-    float len_0 = length(_S26);
+    float len_0 = length(_S40);
 
     float2 forward_0;
     if(len_0 > 9.9999997473787516e-05f)
     {
 
-        forward_0 = _S26 / float2(len_0) ;
+        forward_0 = _S40 / float2(len_0) ;
 
     }
     else
@@ -403,34 +617,34 @@ struct Line_0
     }
     float2 side_0 = float2(- forward_0.y, forward_0.x);
 
-    float scale_0 = length((&kernelContext_7)->constants_0->transform_0.xy);
+    float scale_0 = length((&kernelContext_13)->constants_0->transform_0.xy);
 
-    float half_width_0 = max((&kernelContext_7)->constants_0->width_0, 1.0f) * 0.5f;
-    float2 _S27 = float2(1.0f, 1.0f);
+    float half_width_0 = max((&kernelContext_13)->constants_0->width_0, 1.0f) * 0.5f;
+    float2 _S41 = float2(1.0f, 1.0f);
 
     float2 round_ends_0;
 
     float half_width_1;
-    if(((&kernelContext_7)->constants_0->form_0) > 1.5f)
+    if(((&kernelContext_13)->constants_0->form_0) > 1.5f)
     {
-        float ends_of_0 = floor(_S22.along_3 / 512.0f);
-        float _S28 = min(half_width_0, (_S22.along_3 - ends_of_0 * 512.0f) * scale_0);
+        float ends_of_0 = floor(_S36.along_3 / 512.0f);
+        float _S42 = min(half_width_0, (_S36.along_3 - ends_of_0 * 512.0f) * scale_0);
 
-        bool _S29;
+        bool _S43;
         if(ends_of_0 == 1.0f)
         {
 
-            _S29 = true;
+            _S43 = true;
 
         }
         else
         {
 
-            _S29 = ends_of_0 == 3.0f;
+            _S43 = ends_of_0 == 3.0f;
 
         }
 
-        if(_S29)
+        if(_S43)
         {
 
             half_width_1 = 1.0f;
@@ -443,26 +657,26 @@ struct Line_0
 
         }
 
-        float _S30;
+        float _S44;
 
         if(ends_of_0 >= 2.0f)
         {
 
-            _S30 = 1.0f;
+            _S44 = 1.0f;
 
         }
         else
         {
 
-            _S30 = 0.0f;
+            _S44 = 0.0f;
 
         }
 
-        float2 _S31 = float2(half_width_1, _S30);
+        float2 _S45 = float2(half_width_1, _S44);
 
-        half_width_1 = _S28;
+        half_width_1 = _S42;
 
-        round_ends_0 = _S31;
+        round_ends_0 = _S45;
 
     }
     else
@@ -470,58 +684,58 @@ struct Line_0
 
         half_width_1 = half_width_0;
 
-        round_ends_0 = _S27;
+        round_ends_0 = _S41;
 
     }
 
-    float reach_0 = half_width_1 + 1.0f + (&kernelContext_7)->constants_0->soft_0;
+    float reach_0 = half_width_1 + 1.0f + (&kernelContext_13)->constants_0->soft_0;
     float2 past_0 = mix(float2(0.5f, 0.5f), float2(reach_0, reach_0), round_ends_0);
-    float _S32 = mix(- past_0.x, len_0 + past_0.y, corner_0.x);
+    float _S46 = mix(- past_0.x, len_0 + past_0.y, corner_0.x);
 
-    float _S33 = mix(- reach_0, reach_0, corner_0.y);
+    float _S47 = mix(- reach_0, reach_0, corner_0.y);
 
-    float2 at_3 = float2(_S32, _S33);
+    float2 at_4 = float2(_S46, _S47);
 
-    float2 moved_0 = forward_0 * float2(_S32)  + side_0 * float2(_S33) ;
-    float2 back_0 = float2(dot(moved_0, (&kernelContext_7)->constants_0->transform_0.xy), dot(moved_0, (&kernelContext_7)->constants_0->transform_0.zw)) / float2((scale_0 * scale_0)) ;
+    float2 moved_0 = forward_0 * float2(_S46)  + side_0 * float2(_S47) ;
+    float2 back_0 = float2(dot(moved_0, (&kernelContext_13)->constants_0->transform_0.xy), dot(moved_0, (&kernelContext_13)->constants_0->transform_0.zw)) / float2((scale_0 * scale_0)) ;
 
     thread Line_0 out_1;
 
-    float4 _S34 = to_clip_space_0(_S24 + moved_0, &kernelContext_7);
-    (&out_1)->position_7 = _S34;
+    float4 _S48 = to_clip_space_0(_S38 + moved_0, &kernelContext_13);
+    (&out_1)->position_10 = _S48;
 
-    float4 _S35 = inside_of_0(_S23 + back_0, &kernelContext_7);
-    (&out_1)->inside_6 = _S35;
-    (&out_1)->at_2 = at_3;
+    float4 _S49 = inside_of_0(_S37 + back_0, &kernelContext_13);
+    (&out_1)->inside_6 = _S49;
+    (&out_1)->at_3 = at_4;
     (&out_1)->size_2 = float2(len_0, half_width_1);
-    (&out_1)->along_4 = _S22.along_3 * scale_0;
-    (&out_1)->color_7 = premultiplied_linear_0((&kernelContext_7)->constants_0->color_0) * float4(min((&kernelContext_7)->constants_0->width_0, 1.0f)) ;
-    Line_0 _S36 = out_1;
+    (&out_1)->along_4 = _S36.along_3 * scale_0;
+    (&out_1)->color_12 = premultiplied_linear_0((&kernelContext_13)->constants_0->color_0) * float4(min((&kernelContext_13)->constants_0->width_0, 1.0f)) ;
+    Line_0 _S50 = out_1;
 
-    thread line_vertex_Result_0 _S37;
+    thread line_vertex_Result_0 _S51;
 
-    (&_S37)->position_6 = _S36.position_7;
+    (&_S51)->position_9 = _S50.position_10;
 
-    (&_S37)->inside_5 = _S36.inside_6;
+    (&_S51)->inside_5 = _S50.inside_6;
 
-    (&_S37)->at_1 = _S36.at_2;
+    (&_S51)->at_2 = _S50.at_3;
 
-    (&_S37)->size_1 = _S36.size_2;
+    (&_S51)->size_1 = _S50.size_2;
 
-    (&_S37)->along_2 = _S36.along_4;
+    (&_S51)->along_2 = _S50.along_4;
 
-    (&_S37)->color_6 = _S36.color_7;
+    (&_S51)->color_11 = _S50.color_12;
 
-    return _S37;
+    return _S51;
 }
 
 
 struct glyph_vertex_Result_0
 {
-    float4 position_8 [[position]];
+    float4 position_11 [[position]];
     float2 texel_1 [[user(TEXEL)]];
     float2 distance_1 [[user(DISTANCE)]];
-    float4 color_8 [[user(COLOR)]];
+    float4 color_13 [[user(COLOR)]];
 };
 
 
@@ -530,53 +744,235 @@ struct vertexInput_2
     float4 pen_axis_0 [[attribute(0)]];
     float4 box_0 [[attribute(1)]];
     uint4 texels_0 [[attribute(2)]];
-    float4 color_9 [[attribute(3)]];
+    float4 color_14 [[attribute(3)]];
     float grow_0 [[attribute(4)]];
 };
 
 
 struct Glyph_0
 {
-    float4 position_9;
+    float4 position_12;
     float2 texel_2;
     [[flat]] float2 distance_2;
-    [[flat]] float4 color_10;
+    [[flat]] float4 color_15;
 };
 
 
-[[vertex]] glyph_vertex_Result_0 glyph_vertex(vertexInput_2 _S38 [[stage_in]], uint vertex_2 [[vertex_id]], Constants_0 constant* constants_6 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_6 [[texture(0)]], sampler glyphs_sampler_6 [[sampler(0)]])
+[[vertex]] glyph_vertex_Result_0 glyph_vertex(vertexInput_2 _S52 [[stage_in]], uint vertex_2 [[vertex_id]], Constants_0 constant* constants_9 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_9 [[texture(0)]], sampler glyphs_sampler_9 [[sampler(0)]])
 {
 
-    thread KernelContext_0 kernelContext_8;
+    thread KernelContext_0 kernelContext_14;
 
-    (&kernelContext_8)->constants_0 = constants_6;
+    (&kernelContext_14)->constants_0 = constants_9;
 
-    (&kernelContext_8)->glyphs_texture_0 = glyphs_texture_6;
+    (&kernelContext_14)->glyphs_texture_0 = glyphs_texture_9;
 
-    (&kernelContext_8)->glyphs_sampler_0 = glyphs_sampler_6;
+    (&kernelContext_14)->glyphs_sampler_0 = glyphs_sampler_9;
 
     float2 corner_1 = corner_of_0(vertex_2);
-    float2 p_3 = _S38.box_0.xy + corner_1 * _S38.box_0.zw;
-    float2 axis_0 = _S38.pen_axis_0.zw;
+    float2 p_5 = _S52.box_0.xy + corner_1 * _S52.box_0.zw;
+    float2 axis_0 = _S52.pen_axis_0.zw;
     thread Glyph_0 out_2;
 
-    float4 _S39 = to_clip_space_0(_S38.pen_axis_0.xy + axis_0 * float2(p_3.x)  + float2(- axis_0.y, axis_0.x) * float2(p_3.y) , &kernelContext_8);
-    (&out_2)->position_9 = _S39;
-    (&out_2)->texel_2 = float2(_S38.texels_0.xy) + corner_1 * float2(_S38.texels_0.zw);
-    (&out_2)->distance_2 = float2(length(axis_0) * _S38.box_0.z / float(_S38.texels_0.z), _S38.grow_0);
-    (&out_2)->color_10 = premultiplied_linear_0(_S38.color_9);
+    float4 _S53 = to_clip_space_0(_S52.pen_axis_0.xy + axis_0 * float2(p_5.x)  + float2(- axis_0.y, axis_0.x) * float2(p_5.y) , &kernelContext_14);
+    (&out_2)->position_12 = _S53;
+    (&out_2)->texel_2 = float2(_S52.texels_0.xy) + corner_1 * float2(_S52.texels_0.zw);
+    (&out_2)->distance_2 = float2(length(axis_0) * _S52.box_0.z / float(_S52.texels_0.z), _S52.grow_0);
+    (&out_2)->color_15 = premultiplied_linear_0(_S52.color_14);
 
-    thread glyph_vertex_Result_0 _S40;
+    thread glyph_vertex_Result_0 _S54;
 
-    (&_S40)->position_8 = out_2.position_9;
+    (&_S54)->position_11 = out_2.position_12;
 
-    (&_S40)->texel_1 = out_2.texel_2;
+    (&_S54)->texel_1 = out_2.texel_2;
 
-    (&_S40)->distance_1 = out_2.distance_2;
+    (&_S54)->distance_1 = out_2.distance_2;
 
-    (&_S40)->color_8 = out_2.color_10;
+    (&_S54)->color_13 = out_2.color_15;
 
-    return _S40;
+    return _S54;
+}
+
+
+struct ground_vertex_Result_0
+{
+    float4 position_13 [[position]];
+    float2 at_5 [[user(AT)]];
+    float away_1 [[user(AWAY)]];
+    float3 normal_2 [[user(NORMAL)]];
+};
+
+
+struct vertexInput_3
+{
+    int2 position_14 [[attribute(0)]];
+    float height_0 [[attribute(1)]];
+    float4 look_1 [[attribute(2)]];
+};
+
+
+struct Ground_0
+{
+    float4 position_15;
+    float2 at_6;
+    float away_2;
+    float3 normal_3;
+};
+
+
+[[vertex]] ground_vertex_Result_0 ground_vertex(vertexInput_3 _S55 [[stage_in]], Constants_0 constant* constants_10 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_10 [[texture(0)]], sampler glyphs_sampler_10 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_15;
+
+    (&kernelContext_15)->constants_0 = constants_10;
+
+    (&kernelContext_15)->glyphs_texture_0 = glyphs_texture_10;
+
+    (&kernelContext_15)->glyphs_sampler_0 = glyphs_sampler_10;
+
+    float2 _S56 = float2(_S55.position_14);
+
+    float4 _S57 = scene_place_0(float3(_S56, _S55.height_0), &kernelContext_15);
+
+    thread Ground_0 out_3;
+
+
+    (&out_3)->position_15 = to_scene_clip_space_0(_S57);
+
+    float4 _S58 = own_first_0(&kernelContext_15);
+    float2 _S59 = _S58.xy * float2(_S56.x)  + _S58.zw * float2(_S56.y) ;
+
+    float4 _S60 = own_last_0(&kernelContext_15);
+
+    (&out_3)->at_6 = _S59 + _S60.xy;
+    (&out_3)->away_2 = _S57.w;
+    (&out_3)->normal_3 = facing_0(_S55.look_1);
+
+    thread ground_vertex_Result_0 _S61;
+
+    (&_S61)->position_13 = out_3.position_15;
+
+    (&_S61)->at_5 = out_3.at_6;
+
+    (&_S61)->away_1 = out_3.away_2;
+
+    (&_S61)->normal_2 = out_3.normal_3;
+
+    return _S61;
+}
+
+
+struct solid_vertex_Result_0
+{
+    float4 position_16 [[position]];
+    float4 color_16 [[user(COLOR)]];
+};
+
+
+struct vertexInput_4
+{
+    int2 position_17 [[attribute(0)]];
+    float height_1 [[attribute(1)]];
+    float4 look_2 [[attribute(2)]];
+};
+
+
+struct Solid_0
+{
+    float4 position_18;
+    float4 color_17;
+};
+
+
+[[vertex]] solid_vertex_Result_0 solid_vertex(vertexInput_4 _S62 [[stage_in]], Constants_0 constant* constants_11 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_11 [[texture(0)]], sampler glyphs_sampler_11 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_16;
+
+    (&kernelContext_16)->constants_0 = constants_11;
+
+    (&kernelContext_16)->glyphs_texture_0 = glyphs_texture_11;
+
+    (&kernelContext_16)->glyphs_sampler_0 = glyphs_sampler_11;
+
+    thread Solid_0 out_4;
+
+    float4 _S63 = scene_place_0(float3(float2(_S62.position_17), _S62.height_1), &kernelContext_16);
+    (&out_4)->position_18 = to_scene_clip_space_0(_S63);
+
+    float4 _S64 = own_first_0(&kernelContext_16);
+    float4 color_18 = premultiplied_linear_0(_S64);
+
+    (&out_4)->color_17 = float4(color_18.xyz * float3((0.5f + 0.5f * lit_0(facing_0(_S62.look_2))))  * float3(_S62.look_2.w) , color_18.w);
+
+    thread solid_vertex_Result_0 _S65;
+
+    (&_S65)->position_16 = out_4.position_18;
+
+    (&_S65)->color_16 = out_4.color_17;
+
+    return _S65;
+}
+
+
+struct point_vertex_Result_0
+{
+    float4 position_19 [[position]];
+    float4 color_19 [[user(COLOR)]];
+};
+
+
+struct vertexInput_5
+{
+    int2 position_20 [[attribute(0)]];
+    float height_2 [[attribute(1)]];
+    float4 look_3 [[attribute(2)]];
+};
+
+
+
+
+struct Point_0
+{
+    float4 position_21;
+    [[flat]] float4 color_20;
+};
+
+
+[[vertex]] point_vertex_Result_0 point_vertex(vertexInput_5 _S66 [[stage_in]], uint vertex_3 [[vertex_id]], Constants_0 constant* constants_12 [[buffer(0)]], texture2d<float, access::sample> glyphs_texture_12 [[texture(0)]], sampler glyphs_sampler_12 [[sampler(0)]])
+{
+
+    thread KernelContext_0 kernelContext_17;
+
+    (&kernelContext_17)->constants_0 = constants_12;
+
+    (&kernelContext_17)->glyphs_texture_0 = glyphs_texture_12;
+
+    (&kernelContext_17)->glyphs_sampler_0 = glyphs_sampler_12;
+
+    float4 _S67 = scene_place_0(float3(float2(_S66.position_20), _S66.height_2), &kernelContext_17);
+
+    thread float4 place_0 = _S67;
+
+    float4 _S68 = own_first_0(&kernelContext_17);
+    float _S69 = _S67.w;
+    place_0.xy = _S67.xy + (corner_of_0(vertex_3) * float2(2.0f)  - float2(1.0f) ) * float2(max(_S68.z / max(_S69, 0.0010000000474974513f), _S68.w))  / _S68.xy * float2(_S69) ;
+
+    thread Point_0 out_5;
+
+
+
+    (&out_5)->position_21 = to_scene_clip_space_0(place_0);
+    (&out_5)->color_20 = premultiplied_linear_0(_S66.look_3);
+
+    thread point_vertex_Result_0 _S70;
+
+    (&_S70)->position_19 = out_5.position_21;
+
+    (&_S70)->color_19 = out_5.color_20;
+
+    return _S70;
 }
 
 )text";

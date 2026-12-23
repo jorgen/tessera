@@ -325,8 +325,225 @@ struct pixelInput_2
 @fragment
 fn glyph_fragment( _S27 : pixelInput_2, @builtin(position) position_6 : vec4<f32>) -> pixelOutput_2
 {
-    var _S28 : pixelOutput_2 = pixelOutput_2( _S27.color_7 * vec4<f32>(saturate(((textureSampleLevel((glyphs_texture_0), (glyphs_sampler_0), (_S27.texel_1 / constants_0.atlas_0), (0.0f)).x) - 0.50196081399917603f) * 2.0078740119934082f * constants_0.spread_0 * _S27.distance_1.x + _S27.distance_1.y + 0.5f)) );
+    var _S28 : pixelOutput_2 = pixelOutput_2( _S27.color_7 * vec4<f32>(saturate(((textureSampleLevel((glyphs_texture_0), (glyphs_sampler_0), (_S27.texel_1 / constants_0.atlas_0), (0.0f))).x - 0.50196081399917603f) * 2.0078740119934082f * constants_0.spread_0 * _S27.distance_1.x + _S27.distance_1.y + 0.5f)) );
     return _S28;
+}
+
+fn scene_place_0( p_4 : vec3<f32>) -> vec4<f32>
+{
+    return constants_0.transform_0 * vec4<f32>(p_4.x) + vec4<f32>(constants_0.offset_0, constants_0.target_0) * vec4<f32>(p_4.y) + constants_0.clip_0 * vec4<f32>(p_4.z) + constants_0.color_0;
+}
+
+fn to_scene_clip_space_0( p_5 : vec4<f32>) -> vec4<f32>
+{
+    var _S29 : vec4<f32> = p_5;
+    _S29[i32(1)] = - p_5.y;
+    return _S29;
+}
+
+fn own_first_0() -> vec4<f32>
+{
+    return vec4<f32>(constants_0.width_0, constants_0.dash_0, constants_0.gap_0, constants_0.spread_0);
+}
+
+fn own_last_0() -> vec4<f32>
+{
+    return vec4<f32>(constants_0.soft_0, constants_0.form_0, constants_0.atlas_0);
+}
+
+fn facing_0( look_0 : vec4<f32>) -> vec3<f32>
+{
+    return look_0.xyz * vec3<f32>(2.0078740119934082f) - vec3<f32>(1.0078740119934082f);
+}
+
+struct Ground_0
+{
+    @builtin(position) position_7 : vec4<f32>,
+    @location(0) at_3 : vec2<f32>,
+    @location(1) away_0 : f32,
+    @location(2) normal_0 : vec3<f32>,
+};
+
+struct vertexInput_3
+{
+    @interpolate(flat) @location(0) position_8 : vec2<i32>,
+    @location(1) height_0 : f32,
+    @location(2) look_1 : vec4<f32>,
+};
+
+@vertex
+fn ground_vertex( _S30 : vertexInput_3) -> Ground_0
+{
+    var _S31 : vec2<f32> = vec2<f32>(_S30.position_8);
+    var place_0 : vec4<f32> = scene_place_0(vec3<f32>(_S31, _S30.height_0));
+    var out_3 : Ground_0;
+    out_3.position_7 = to_scene_clip_space_0(place_0);
+    var _S32 : vec4<f32> = own_first_0();
+    out_3.at_3 = _S32.xy * vec2<f32>(_S31.x) + _S32.zw * vec2<f32>(_S31.y) + own_last_0().xy;
+    out_3.away_0 = place_0.w;
+    out_3.normal_0 = facing_0(_S30.look_1);
+    return out_3;
+}
+
+fn lit_0( normal_1 : vec3<f32>) -> f32
+{
+    return max(dot(normalize(normal_1), vec3<f32>(-0.5f, -0.5f, 0.70710676908493042f)), 0.0f) / 0.70710676908493042f;
+}
+
+struct pixelOutput_3
+{
+    @location(0) output_3 : vec4<f32>,
+};
+
+struct pixelInput_3
+{
+    @location(0) at_4 : vec2<f32>,
+    @location(1) away_1 : f32,
+    @location(2) normal_2 : vec3<f32>,
+};
+
+@fragment
+fn ground_fragment( _S33 : pixelInput_3, @builtin(position) position_9 : vec4<f32>) -> pixelOutput_3
+{
+    var across_0 : vec2<f32> = dpdx(_S33.at_4);
+    var down_0 : vec2<f32> = dpdy(_S33.at_4);
+    var _S34 : bool = ((dot(across_0, across_0)) > (dot(down_0, down_0)));
+    var longer_0 : vec2<f32>;
+    if(_S34)
+    {
+        longer_0 = across_0;
+    }
+    else
+    {
+        longer_0 = down_0;
+    }
+    var shorter_0 : vec2<f32>;
+    if(_S34)
+    {
+        shorter_0 = down_0;
+    }
+    else
+    {
+        shorter_0 = across_0;
+    }
+    var _S35 : vec2<f32> = longer_0 * vec2<f32>((1.0f - length(shorter_0) / max(length(longer_0), 9.999999960041972e-13f)));
+    const _S36 : vec4<f32> = vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f);
+    var i_0 : i32 = i32(0);
+    var color_8 : vec4<f32> = _S36;
+    loop
+    {
+        if((i_0 < i32(6)))
+        {
+        }
+        else
+        {
+            break;
+        }
+        var color_9 : vec4<f32> = color_8 + (textureSampleLevel((glyphs_texture_0), (glyphs_sampler_0), (_S33.at_4 + _S35 * vec2<f32>(((f32(i_0) + 0.5f) / 6.0f - 0.5f))), (0.0f)));
+        i_0 = i_0 + i32(1);
+        color_8 = color_9;
+    }
+    var color_10 : vec4<f32> = color_8 / vec4<f32>(6.0f);
+    var _S37 : vec4<f32> = own_last_0();
+    var ends_1 : f32 = _S37.z;
+    var _S38 : vec4<f32> = vec4<f32>(color_10.xyz * vec3<f32>(mix(1.0f, min(lit_0(_S33.normal_2), 1.25f), _S37.w)), color_10.w);
+    var _S39 : f32;
+    if((ends_1 > 0.0f))
+    {
+        _S39 = saturate((ends_1 - _S33.away_1) / (ends_1 * 0.12999999523162842f));
+    }
+    else
+    {
+        _S39 = 1.0f;
+    }
+    var _S40 : pixelOutput_3 = pixelOutput_3( _S38 * vec4<f32>(_S39) );
+    return _S40;
+}
+
+struct Solid_0
+{
+    @builtin(position) position_10 : vec4<f32>,
+    @location(0) color_11 : vec4<f32>,
+};
+
+struct vertexInput_4
+{
+    @interpolate(flat) @location(0) position_11 : vec2<i32>,
+    @location(1) height_1 : f32,
+    @location(2) look_2 : vec4<f32>,
+};
+
+@vertex
+fn solid_vertex( _S41 : vertexInput_4) -> Solid_0
+{
+    var out_4 : Solid_0;
+    out_4.position_10 = to_scene_clip_space_0(scene_place_0(vec3<f32>(vec2<f32>(_S41.position_11), _S41.height_1)));
+    var color_12 : vec4<f32> = premultiplied_linear_0(own_first_0());
+    out_4.color_11 = vec4<f32>(color_12.xyz * vec3<f32>((0.5f + 0.5f * lit_0(facing_0(_S41.look_2)))) * vec3<f32>(_S41.look_2.w), color_12.w);
+    return out_4;
+}
+
+struct pixelOutput_4
+{
+    @location(0) output_4 : vec4<f32>,
+};
+
+struct pixelInput_4
+{
+    @location(0) color_13 : vec4<f32>,
+};
+
+@fragment
+fn solid_fragment( _S42 : pixelInput_4, @builtin(position) position_12 : vec4<f32>) -> pixelOutput_4
+{
+    var _S43 : pixelOutput_4 = pixelOutput_4( _S42.color_13 );
+    return _S43;
+}
+
+struct Point_0
+{
+    @builtin(position) position_13 : vec4<f32>,
+    @interpolate(flat) @location(0) color_14 : vec4<f32>,
+};
+
+struct vertexInput_5
+{
+    @interpolate(flat) @location(0) position_14 : vec2<i32>,
+    @location(1) height_2 : f32,
+    @location(2) look_3 : vec4<f32>,
+};
+
+@vertex
+fn point_vertex( _S44 : vertexInput_5, @builtin(vertex_index) vertex_3 : u32) -> Point_0
+{
+    var _S45 : vec4<f32> = scene_place_0(vec3<f32>(vec2<f32>(_S44.position_14), _S44.height_2));
+    var place_1 : vec4<f32> = _S45;
+    var _S46 : vec4<f32> = own_first_0();
+    var _S47 : f32 = _S45.w;
+    var _S48 : vec2<f32> = _S45.xy + (corner_of_0(vertex_3) * vec2<f32>(2.0f) - vec2<f32>(1.0f)) * vec2<f32>(max(_S46.z / max(_S47, 0.0010000000474974513f), _S46.w)) / _S46.xy * vec2<f32>(_S47);
+    place_1.x = _S48.x;
+    place_1.y = _S48.y;
+    var out_5 : Point_0;
+    out_5.position_13 = to_scene_clip_space_0(place_1);
+    out_5.color_14 = premultiplied_linear_0(_S44.look_3);
+    return out_5;
+}
+
+struct pixelOutput_5
+{
+    @location(0) output_5 : vec4<f32>,
+};
+
+struct pixelInput_5
+{
+    @interpolate(flat) @location(0) color_15 : vec4<f32>,
+};
+
+@fragment
+fn point_fragment( _S49 : pixelInput_5, @builtin(position) position_15 : vec4<f32>) -> pixelOutput_5
+{
+    var _S50 : pixelOutput_5 = pixelOutput_5( _S49.color_15 );
+    return _S50;
 }
 
 )text";

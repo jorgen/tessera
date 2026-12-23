@@ -144,7 +144,8 @@ if(TESSERA_SLANGC)
     set(shader_dir ${CMAKE_CURRENT_BINARY_DIR}/shaders)
     set(shader_source ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/map.slang)
     set(shader_headers ${CMAKE_CURRENT_SOURCE_DIR}/src/shaders)
-    set(entries fill_vertex fill_fragment line_vertex line_fragment glyph_vertex glyph_fragment)
+    set(entries fill_vertex fill_fragment line_vertex line_fragment glyph_vertex glyph_fragment
+        ground_vertex ground_fragment solid_vertex solid_fragment point_vertex point_fragment)
     set(commands)
     set(all_entries)
     foreach(kind spv glsl dxbc)
@@ -155,7 +156,7 @@ if(TESSERA_SLANGC)
         list(APPEND all_entries -entry ${entry} -stage ${stage})
         list(APPEND commands
             COMMAND ${TESSERA_SLANGC} ${shader_source} -DTESSERA_VERTEX_ID=SV_VulkanVertexID -target spirv -profile spirv_1_0 -entry ${entry} -stage ${stage} -o ${shader_dir}/${entry}.spv
-            COMMAND ${TESSERA_SLANGC} ${shader_source} -target glsl -entry ${entry} -stage ${stage} -o ${shader_dir}/${entry}.glsl)
+            COMMAND ${TESSERA_SLANGC} ${shader_source} -DTESSERA_CLIP_Z_BOTH -target glsl -entry ${entry} -stage ${stage} -o ${shader_dir}/${entry}.glsl)
         # Direct3D bytecode is made by fxc, which only Windows has: elsewhere map_dxbc.h is left as it is.
         if(CMAKE_HOST_WIN32)
             list(APPEND commands COMMAND ${TESSERA_SLANGC} ${shader_source} -DTESSERA_CLIP_Y_UP -target dxbc -profile sm_5_0 -entry ${entry} -stage ${stage} -o ${shader_dir}/${entry}.dxbc)

@@ -252,6 +252,92 @@ TEST_CASE("gpu: a glyph from a distance field, and what is destroyed while it is
     });
 }
 
+namespace
+{
+// x and y are pixels of a 64 by 64 target where w is 1, and z is how near, 0 to 1.
+scene_draw_t flat_part(scene_type_t type, buffer_t vertices, buffer_t indices, std::uint32_t count)
+{
+  scene_draw_t part{.type = type, .vertices = vertices, .indices = indices, .count = count};
+  auto &clip = part.constants.clip;
+  clip[0] = clip[5] = 1.0f / 32;
+  clip[10] = -1;
+  clip[12] = clip[13] = -1;
+  clip[14] = clip[15] = 1;
+  return part;
+}
+} // namespace
+
+TEST_CASE("gpu: a scene hides what is behind, shows pictures on its ground, and goes under the draws")
+{
+  on_each_device(
+    [](device_t &device)
+    {
+      fixture_t on(device);
+      const auto quad = [&](int left, int top, int right, int bottom, float z, std::array<std::uint8_t, 4> look = {128, 128, 255, 255})
+      {
+        const auto at = [&](int x, int y) { return solid_vertex_t{std::int16_t(x), std::int16_t(y), z, look}; };
+        return on.buffer<solid_vertex_t>(buffer_kind_t::vertex, {at(left, top), at(right, top), at(right, bottom), at(left, bottom)});
+      };
+      const auto corners = on.buffer<std::uint32_t>(buffer_kind_t::index, {0, 1, 2, 0, 2, 3});
+
+      // A picture that is red above and as it was below.
+      auto picture = device.create_target({32, 32});
+      REQUIRE(picture);
+      auto half = red_draw(draw_type_t::fill, on.buffer<fill_vertex_t>(buffer_kind_t::vertex, {{0, 0}, {32, 0}, {32, 16}, {0, 16}}), 6);
+      half.indices = corners;
+      REQUIRE(device.render(*picture, white, std::vector{half}));
+
+      auto ground = flat_part(scene_type_t::ground, quad(0, 0, 64, 64, 0.2f), corners, 6);
+      ground.picture = *picture;
+      ground.constants.own[0] = ground.constants.own[3] = 1.0f / 64;
+      ground.constants.own[7] = 1;
+      auto near = flat_part(scene_type_t::solid, quad(8, 8, 24, 56, 0.8f), corners, 6);
+      near.constants.own[2] = near.constants.own[3] = 1; // blue
+      auto far = flat_part(scene_type_t::solid, quad(16, 8, 40, 56, 0.5f), corners, 6);
+      far.constants.own[1] = far.constants.own[3] = 1; // green
+      auto points = flat_part(scene_type_t::point, on.buffer<solid_vertex_t>(buffer_kind_t::vertex, {{0, 0, 0.9f}, {50, 32, 0.9f, {0, 0, 255, 255}}, {20, 32, 0.1f, {255, 0, 0, 255}}}), {}, 2);
+      points.first = 1;
+      points.constants.own[0] = points.constants.own[1] = 64;
+      points.constants.own[2] = 4;
+      auto over = red_draw(draw_type_t::fill, on.buffer<fill_vertex_t>(buffer_kind_t::vertex, {{0, 0}, {4, 0}, {4, 64}, {0, 64}}), 6);
+      over.indices = corners;
+
+      const std::vector scene{ground, near, far, points};
+      const auto done = device.render(on.target, white, scene, std::vector{over});
+      if (!done && done.error() == "this backend draws no scenes yet")
+        return;
+      REQUIRE_MESSAGE(done, (done ? "" : done.error()));
+      const picture_t seen{*device.read(on.target), 64};
+      using bytes_t = decltype(seen.at(0, 0));
+      const bytes_t blue{0, 0, 255};
+      const bytes_t green{0, 255, 0};
+      CHECK(seen.at(60, 4) == red); // the picture on the ground, its top at the top
+      CHECK(seen.at(60, 60) == paper);
+      CHECK(seen.at(12, 32) == blue);
+      CHECK(seen.at(20, 32) == blue); // before what is behind it, though drawn first; and before the point
+      CHECK(seen.at(30, 32) == green);
+      CHECK(seen.at(50, 32) == blue); // the point, 4 across
+      CHECK(seen.at(48, 30) == blue);
+      CHECK(seen.at(47, 32) != blue);
+      CHECK(seen.at(52, 32) != blue);
+      CHECK(seen.at(2, 60) == red); // over all of it
+
+      // The ground again over itself, where another picture ends: half way between them.
+      auto blank = device.create_target({32, 32});
+      REQUIRE(blank);
+      REQUIRE(device.render(*blank, {0, 0, 1, 1}, std::span<const draw_t>()));
+      auto again = ground;
+      again.picture = *blank;
+      again.constants.own[6] = 1.0f / (1 - 0.065f);
+      REQUIRE(device.render(on.target, white, std::vector{ground, again}, {}));
+      const picture_t both{*device.read(on.target), 64};
+      CHECK(both.at(60, 60)[2] == 255);
+      CHECK(std::abs(both.at(60, 60)[0] - 188) <= 2); // half of white's light
+      // And flat again into the same target.
+      CHECK(on.draw({over}).at(60, 60) == paper);
+    });
+}
+
 #if !defined(__EMSCRIPTEN__)
 TEST_CASE("gpu: a picture outlives its target for as long as somebody shows it")
 {

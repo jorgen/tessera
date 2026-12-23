@@ -6,6 +6,7 @@
 // What the APIs differ in is set where they are compiled (CMakeLists.txt):
 //   TESSERA_CLIP_Y_UP   clip space has y up: Direct3D, Metal and WebGPU. GL has too, but a picture's
 //                       first row is its bottom one, so left as it is it comes out the right way up.
+//   TESSERA_CLIP_Z_BOTH clip space goes from -1 to 1 in z too: GL.
 //   TESSERA_VERTEX_ID   the semantic of the vertex's number.
 #ifndef TESSERA_VERTEX_ID
 #define TESSERA_VERTEX_ID SV_VertexID
@@ -28,7 +29,8 @@ struct Constants
 };
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
 
-[[vk::binding(0, 0)]] Sampler2D<float> glyphs;
+// The glyphs' distances, in red; or for the ground, a picture of the map.
+[[vk::binding(0, 0)]] Sampler2D<float4> glyphs;
 
 float2 to_pixels(float2 p)
 {
@@ -205,7 +207,138 @@ Glyph glyph_vertex([[vk::location(0)]] float4 pen_axis : PEN, [[vk::location(1)]
 [shader("fragment")]
 float4 glyph_fragment(Glyph v) : SV_Target
 {
-    const float value = glyphs.SampleLevel(v.texel / constants.atlas, 0.0);
+    const float value = glyphs.SampleLevel(v.texel / constants.atlas, 0.0).r;
     const float distance = (value - 128.0 / 255.0) * (255.0 / 127.0) * constants.spread * v.distance.x + v.distance.y;
     return v.color * saturate(distance + 0.5);
+}
+
+// ---- a scene (gpu::scene_constants_t). It is the same block of constants with other things in it:
+// the matrix is where transform to color are, and what is each draw's own is in the rest.
+
+float4 own_first()
+{
+    return float4(constants.width, constants.dash, constants.gap, constants.spread);
+}
+
+float4 own_last()
+{
+    return float4(constants.soft, constants.form, constants.atlas);
+}
+
+// Not yet what the API wants.
+float4 scene_place(float3 p)
+{
+    return constants.transform * p.x + float4(constants.offset, constants.target) * p.y + constants.clip * p.z + constants.color;
+}
+
+float4 to_scene_clip_space(float4 p)
+{
+#if defined(TESSERA_CLIP_Y_UP)
+    p.y = -p.y;
+#endif
+#if defined(TESSERA_CLIP_Z_BOTH)
+    p.z = p.z * 2.0 - p.w;
+#endif
+    return p;
+}
+
+// Bytes to -1 to 1, so that 128 is exactly 0.
+float3 facing(float4 look)
+{
+    return look.xyz * (255.0 / 127.0) - 128.0 / 127.0;
+}
+
+// The light comes from the north-west, as on printed maps: from anywhere else hills look like holes.
+// What is level has 1.
+float lit(float3 normal)
+{
+    const float3 light = float3(-0.5, -0.5, 0.70710678);
+    return max(dot(normalize(normal), light), 0.0) / light.z;
+}
+
+struct Ground
+{
+    float4 position : SV_Position;
+    float2 at : AT;       // in the picture, 0 to 1
+    float away : AWAY;
+    float3 normal : NORMAL;
+};
+
+[shader("vertex")]
+Ground ground_vertex([[vk::location(0)]] int2 position : POSITION, [[vk::location(1)]] float height : HEIGHT, [[vk::location(2)]] float4 look : LOOK)
+{
+    Ground out;
+    const float2 p = float2(position);
+    const float4 place = scene_place(float3(p, height));
+    out.position = to_scene_clip_space(place);
+    out.at = own_first().xy * p.x + own_first().zw * p.y + own_last().xy;
+    out.away = place.w;
+    out.normal = facing(look);
+    return out;
+}
+
+[shader("fragment")]
+float4 ground_fragment(Ground v) : SV_Target
+{
+    // Leant back, a pixel is a strip of the picture, some times as long as it is wide: it is the
+    // middle of several places along that.
+    const float2 across = ddx(v.at);
+    const float2 down = ddy(v.at);
+    const float2 longer = dot(across, across) > dot(down, down) ? across : down;
+    const float2 shorter = dot(across, across) > dot(down, down) ? down : across;
+    const float2 along = longer * (1.0 - length(shorter) / max(length(longer), 1e-12));
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+    for (int i = 0; i < 6; ++i)
+        color += glyphs.SampleLevel(v.at + along * ((float(i) + 0.5) / 6.0 - 0.5), 0.0);
+    color /= 6.0;
+    const float light = lerp(1.0, min(lit(v.normal), 1.25), own_last().w);
+    const float ends = own_last().z;
+    return float4(color.rgb * light, color.a) * (ends > 0.0 ? saturate((ends - v.away) / (ends * 0.13)) : 1.0);
+}
+
+struct Solid
+{
+    float4 position : SV_Position;
+    float4 color : COLOR;
+};
+
+[shader("vertex")]
+Solid solid_vertex([[vk::location(0)]] int2 position : POSITION, [[vk::location(1)]] float height : HEIGHT, [[vk::location(2)]] float4 look : LOOK)
+{
+    Solid out;
+    out.position = to_scene_clip_space(scene_place(float3(float2(position), height)));
+    const float4 color = premultiplied_linear(own_first());
+    // Half of it is the sky's, which comes from everywhere.
+    out.color = float4(color.rgb * (0.5 + 0.5 * lit(facing(look))) * look.w, color.a);
+    return out;
+}
+
+[shader("fragment")]
+float4 solid_fragment(Solid v) : SV_Target
+{
+    return v.color;
+}
+
+struct Point
+{
+    float4 position : SV_Position;
+    nointerpolation float4 color : COLOR;
+};
+
+[shader("vertex")]
+Point point_vertex([[vk::location(0)]] int2 position : POSITION, [[vk::location(1)]] float height : HEIGHT, [[vk::location(2)]] float4 look : LOOK, uint vertex : TESSERA_VERTEX_ID)
+{
+    Point out;
+    float4 place = scene_place(float3(float2(position), height));
+    const float size = max(own_first().z / max(place.w, 1e-3), own_first().w);
+    place.xy += (corner_of(vertex) * 2.0 - 1.0) * size / own_first().xy * place.w;
+    out.position = to_scene_clip_space(place);
+    out.color = premultiplied_linear(look);
+    return out;
+}
+
+[shader("fragment")]
+float4 point_fragment(Point v) : SV_Target
+{
+    return v.color;
 }

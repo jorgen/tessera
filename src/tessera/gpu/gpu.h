@@ -17,6 +17,9 @@
 // shaders, its pipelines, its memory, and when something destroyed is really let go. So a new
 // backend is one implementation of device_t, and three shaders.
 //
+// A map with heights is drawn in two steps: flat, into targets of its own, and then as a scene, whose
+// ground is a mesh with those pictures on it. scene_draw_t is one part of a scene.
+//
 // A device_t is used from one thread. Everything drawn is in pixels of the target, y down.
 namespace tessera::gpu
 {
@@ -160,6 +163,56 @@ struct draw_t
   constants_t constants;
 };
 
+// ---- a scene: what has a height, and hides what is behind it.
+
+// A corner of a triangle of the ground or of something that stands on it, or one point of a cloud.
+// x to the east and y to the south in the draw's own units, z up in metres.
+struct solid_vertex_t
+{
+  std::int16_t x = 0;
+  std::int16_t y = 0;
+  float z = 0;
+  // ground and solid: which way the surface faces, by the same axes, with 128 for 0 and 255 for
+  // 1, and how bright it is, 255 for as bright as the light makes it. point: its colour, sRGB.
+  std::array<std::uint8_t, 4> look{};
+};
+static_assert(sizeof(solid_vertex_t) == 12);
+
+enum class scene_type_t : std::uint8_t
+{
+  ground, // indexed triangles that show `picture`
+  solid,  // indexed triangles of one colour
+  point,  // squares that face the camera, an instance each
+};
+
+// The size of constants_t, and the same block in the shader.
+struct scene_constants_t
+{
+  // The draw's units and metres to clip space, by columns: x to the right and y down from -1 to 1, z
+  // from 0 to 1, and w how far away it is, where 1 is as far as the middle of the picture. A backend
+  // passes it on as it is; the shader turns y and z to what its API has.
+  float clip[16] = {};
+  // ground: a 2x2 matrix by columns and an offset, from the draw's units to where in the picture, 0 to
+  //         1; how far away the picture ends, 0 for never, over the last part of which it is seen
+  //         through; and how much of the light there is, 0 to 1.
+  // solid:  its colour, sRGB, straight alpha.
+  // point:  the target's size in pixels; how large a point is where it is as far as the middle, and
+  //         how small it gets, both in pixels. The rest is not used.
+  float own[8] = {};
+};
+static_assert(sizeof(scene_constants_t) == sizeof(constants_t));
+
+struct scene_draw_t
+{
+  scene_type_t type = scene_type_t::ground;
+  buffer_t vertices;
+  buffer_t indices; // not for points
+  std::uint32_t first = 0;
+  std::uint32_t count = 0;
+  target_t picture; // ground only: another target, that was drawn into before
+  scene_constants_t constants;
+};
+
 struct stats_t
 {
   std::uint64_t buffer_bytes = 0; // in buffers that are alive
@@ -207,8 +260,14 @@ public:
   [[nodiscard]] virtual result_t<target_t> create_target(extent_t extent) = 0;
   virtual void destroy(target_t target) = 0;
 
-  // Clear `target` to `background` and draw, in order. What was drawn before is replaced.
-  [[nodiscard]] virtual result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const draw_t> draws) = 0;
+  // Clear `target` to `background` and draw, in order: `scene` first, each part of it hidden by what
+  // is nearer, and `draws` over all of that. What was drawn before is replaced. Of parts equally far
+  // away the later one is seen, so that a surface may be drawn again over itself.
+  [[nodiscard]] virtual result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) = 0;
+  [[nodiscard]] result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const draw_t> draws)
+  {
+    return render(target, background, {}, draws);
+  }
   // The picture as sRGB RGBA, rows from the top. Waits for the GPU.
   [[nodiscard]] virtual result_t<std::vector<std::uint8_t>> read(target_t target) = 0;
 

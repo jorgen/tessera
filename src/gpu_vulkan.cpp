@@ -117,8 +117,9 @@ namespace
 
 constexpr VkFormat target_format = VK_FORMAT_R8G8B8A8_SRGB;
 constexpr VkSampleCountFlagBits target_samples = VK_SAMPLE_COUNT_4_BIT;
-constexpr std::uint32_t textures_most = 16;
+constexpr std::uint32_t textures_most = 64;
 constexpr std::uint64_t block_size = 16u << 20;
+constexpr VkFormat depth_format = VK_FORMAT_D32_SFLOAT; // every device has it
 constexpr std::uint64_t arena_size = 4u << 20;
 
 std::unexpected<std::string> failed(const char *what, VkResult result)
@@ -416,7 +417,7 @@ result_t<std::shared_ptr<image_t>> make_image(const std::shared_ptr<core_t> &cor
   view.image = made->image;
   view.viewType = VK_IMAGE_VIEW_TYPE_2D;
   view.format = format;
-  view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  view.subresourceRange = {VkImageAspectFlags(format == depth_format ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, 1};
   if (const auto result = core->vkCreateImageView(core->device, &view, nullptr, &made->view); result != VK_SUCCESS)
     return failed("vkCreateImageView", result);
   return made;
@@ -429,6 +430,12 @@ struct canvas_t
   std::shared_ptr<image_t> samples;
   std::shared_ptr<image_t> picture;
   VkFramebuffer framebuffer = VK_NULL_HANDLE;
+  // Once it has shown a scene.
+  std::shared_ptr<image_t> depth;
+  VkFramebuffer scene_framebuffer = VK_NULL_HANDLE;
+  // Once a scene has shown it: `picture`, for a shader.
+  VkDescriptorPool sets = VK_NULL_HANDLE;
+  VkDescriptorSet set = VK_NULL_HANDLE;
   bool drawn = false;
 
   canvas_t() = default;
@@ -436,8 +443,13 @@ struct canvas_t
   canvas_t &operator=(const canvas_t &) = delete;
   ~canvas_t()
   {
-    if (framebuffer)
-      samples->core->vkDestroyFramebuffer(samples->core->device, framebuffer, nullptr);
+    for (const auto made : {framebuffer, scene_framebuffer})
+    {
+      if (made)
+        samples->core->vkDestroyFramebuffer(samples->core->device, made, nullptr);
+    }
+    if (set)
+      samples->core->vkFreeDescriptorSets(samples->core->device, sets, 1, &set);
   }
 };
 
@@ -524,10 +536,13 @@ public:
     _textures.clear();
     for (auto &block : _blocks)
       _vk.vkFreeMemory(_vk.device, block->memory, nullptr);
-    for (const auto pipeline : _pipelines)
+    for (const auto &pipelines : {_pipelines, _over_pipelines, _scene_pipelines})
     {
-      if (pipeline)
-        _vk.vkDestroyPipeline(_vk.device, pipeline, nullptr);
+      for (const auto pipeline : pipelines)
+      {
+        if (pipeline)
+          _vk.vkDestroyPipeline(_vk.device, pipeline, nullptr);
+      }
     }
     if (_layout)
       _vk.vkDestroyPipelineLayout(_vk.device, _layout, nullptr);
@@ -537,8 +552,11 @@ public:
       _vk.vkDestroyDescriptorSetLayout(_vk.device, _set_layout, nullptr);
     if (_sampler)
       _vk.vkDestroySampler(_vk.device, _sampler, nullptr);
-    if (_pass)
-      _vk.vkDestroyRenderPass(_vk.device, _pass, nullptr);
+    for (const auto pass : {_pass, _scene_pass})
+    {
+      if (pass)
+        _vk.vkDestroyRenderPass(_vk.device, pass, nullptr);
+    }
     for (const auto queries : {_times, _counts})
     {
       if (queries)
@@ -564,8 +582,11 @@ public:
       if (const auto result = _vk.vkCreateFence(_vk.device, &fence, nullptr, &slot.fence); result != VK_SUCCESS)
         return failed("vkCreateFence", result);
     }
-    if (auto made = make_pass(); !made)
-      return made;
+    for (const bool scene : {false, true})
+    {
+      if (auto made = make_pass(scene); !made)
+        return made;
+    }
     if (auto made = _vk.measures ? make_queries() : result_t<void>(); !made)
       return made;
     return make_pipelines();
@@ -647,20 +668,10 @@ public:
     auto image = make_image(_core, extent, VK_FORMAT_R8_UNORM, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!image)
       return std::unexpected(image.error());
-    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocate.descriptorPool = _descriptors;
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &_set_layout;
-    glyph_texture_t made{*image};
-    if (const auto result = _vk.vkAllocateDescriptorSets(_vk.device, &allocate, &made.set); result != VK_SUCCESS)
-      return failed("vkAllocateDescriptorSets", result);
-    const VkDescriptorImageInfo sampled{_sampler, (*image)->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = made.set;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    write.pImageInfo = &sampled;
-    _vk.vkUpdateDescriptorSets(_vk.device, 1, &write, 0, nullptr);
+    auto set = make_set(**image);
+    if (!set)
+      return std::unexpected(set.error());
+    glyph_texture_t made{*image, *set};
 
     turn((*slot)->commands, (*image)->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkClearColorValue zero{};
@@ -758,7 +769,7 @@ public:
     return out;
   }
 
-  result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const draw_t> draws) override
+  result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
@@ -775,16 +786,27 @@ public:
     written.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
     _vk.vkCmdPipelineBarrier(slot.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &written, 0, nullptr, 0, nullptr);
 
+    if (!scene.empty())
+    {
+      if (auto made = prepare(*canvas, scene); !made)
+        return made;
+    }
+    for (const auto &part : scene)
+    {
+      if (part.picture)
+        slot.held.push_back(_canvases.find(part.picture.id)->second);
+    }
     const auto extent = canvas->picture->extent;
     const auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
-    VkClearValue clear{};
-    clear.color = {{linear(background[0]) * background[3], linear(background[1]) * background[3], linear(background[2]) * background[3], background[3]}};
+    VkClearValue clears[3]{};
+    clears[2].depthStencil = {1, 0};
+    clears[0].color = {{linear(background[0]) * background[3], linear(background[1]) * background[3], linear(background[2]) * background[3], background[3]}};
     VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    pass.renderPass = _pass;
-    pass.framebuffer = canvas->framebuffer;
+    pass.renderPass = scene.empty() ? _pass : _scene_pass;
+    pass.framebuffer = scene.empty() ? canvas->framebuffer : canvas->scene_framebuffer;
     pass.renderArea.extent = {std::uint32_t(extent.width), std::uint32_t(extent.height)};
-    pass.clearValueCount = 1;
-    pass.pClearValues = &clear;
+    pass.clearValueCount = scene.empty() ? 1 : 3;
+    pass.pClearValues = clears;
     const auto query = std::uint32_t(_current);
     if (_vk.measures)
     {
@@ -798,11 +820,14 @@ public:
     _vk.vkCmdSetViewport(slot.commands, 0, 1, &viewport);
     _vk.vkCmdSetScissor(slot.commands, 0, 1, &pass.renderArea);
 
+    std::string wrong = draw_scene(slot.commands, scene);
+    const auto &pipelines = scene.empty() ? _pipelines : _over_pipelines;
     std::optional<draw_type_t> bound;
     buffer_t indices;
-    std::string wrong;
     for (const auto &draw : draws)
     {
+      if (!wrong.empty())
+        break;
       const auto vertices = _buffers.find(draw.vertices.id);
       if (draw.count == 0)
         continue;
@@ -813,7 +838,7 @@ public:
       }
       if (bound != draw.type)
       {
-        _vk.vkCmdBindPipeline(slot.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelines[std::size_t(draw.type)]);
+        _vk.vkCmdBindPipeline(slot.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[std::size_t(draw.type)]);
         bound = draw.type;
       }
       auto constants = draw.constants;
@@ -915,6 +940,103 @@ public:
   }
 
 private:
+  // ---- scenes
+
+  // What a target needs to show a scene, and those it shows to be shown.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene)
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second->drawn || it->second.get() == &canvas)
+        return std::unexpected("ground with no picture");
+      auto &shown = *it->second;
+      if (shown.set)
+        continue;
+      auto set = make_set(*shown.picture);
+      if (!set)
+        return std::unexpected(set.error());
+      shown.sets = _descriptors;
+      shown.set = *set;
+    }
+    if (canvas.scene_framebuffer)
+      return {};
+    const auto extent = canvas.picture->extent;
+    auto depth = make_image(_core, extent, depth_format, target_samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT);
+    if (!depth)
+      return std::unexpected(depth.error());
+    canvas.depth = std::move(*depth);
+    const VkImageView views[] = {canvas.samples->view, canvas.picture->view, canvas.depth->view};
+    VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    info.renderPass = _scene_pass;
+    info.attachmentCount = 3;
+    info.pAttachments = views;
+    info.width = std::uint32_t(extent.width);
+    info.height = std::uint32_t(extent.height);
+    info.layers = 1;
+    if (const auto result = _vk.vkCreateFramebuffer(_vk.device, &info, nullptr, &canvas.scene_framebuffer); result != VK_SUCCESS)
+      return failed("vkCreateFramebuffer", result);
+    return {};
+  }
+
+  // Says what was wrong, if anything was.
+  std::string draw_scene(VkCommandBuffer commands, std::span<const scene_draw_t> scene)
+  {
+    std::optional<scene_type_t> bound;
+    for (const auto &part : scene)
+    {
+      if (part.count == 0)
+        continue;
+      const auto vertices = _buffers.find(part.vertices.id);
+      if (vertices == _buffers.end())
+        return "part of a scene from a buffer that is not there";
+      if (bound != part.type)
+      {
+        _vk.vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, _scene_pipelines[std::size_t(part.type)]);
+        bound = part.type;
+      }
+      _vk.vkCmdPushConstants(commands, _layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(part.constants), &part.constants);
+      const bool point = part.type == scene_type_t::point;
+      const VkDeviceSize offset = vertices->second.offset + (point ? sizeof(solid_vertex_t) * part.first : 0);
+      _vk.vkCmdBindVertexBuffers(commands, 0, 1, &vertices->second.buffer, &offset);
+      if (point)
+      {
+        _vk.vkCmdDraw(commands, 6, part.count, 0, 0);
+        continue;
+      }
+      const auto indices = _buffers.find(part.indices.id);
+      if (indices == _buffers.end())
+        return "part of a scene with no indices";
+      if (part.type == scene_type_t::ground)
+        _vk.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, _layout, 0, 1, &_canvases.find(part.picture.id)->second->set, 0, nullptr);
+      _vk.vkCmdBindIndexBuffer(commands, indices->second.buffer, indices->second.offset, VK_INDEX_TYPE_UINT32);
+      _vk.vkCmdDrawIndexed(commands, part.count, 1, part.first, 0, 0);
+    }
+    return {};
+  }
+
+  // An image for a shader to read.
+  result_t<VkDescriptorSet> make_set(const image_t &image)
+  {
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = _descriptors;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &_set_layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (const auto result = _vk.vkAllocateDescriptorSets(_vk.device, &allocate, &set); result != VK_SUCCESS)
+      return failed("vkAllocateDescriptorSets", result);
+    const VkDescriptorImageInfo sampled{_sampler, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = set;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &sampled;
+    _vk.vkUpdateDescriptorSets(_vk.device, 1, &write, 0, nullptr);
+    return set;
+  }
+
   // ---- submissions
 
   // The slot being recorded, started if it is not. submit() left it empty and free to use.
@@ -1152,9 +1274,10 @@ private:
     _measured = {.seconds = double(times[1] - times[0]) * _tick, .vertices = counts[0], .triangles = counts[1], .fragments = counts[2]};
   }
 
-  result_t<void> make_pass()
+  // The one for a scene has a depth buffer as well.
+  result_t<void> make_pass(bool scene)
   {
-    VkAttachmentDescription attachments[2]{};
+    VkAttachmentDescription attachments[3]{};
     attachments[0].format = target_format;
     attachments[0].samples = target_samples;
     attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -1168,6 +1291,10 @@ private:
     attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[1].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    attachments[2] = attachments[0];
+    attachments[2].format = depth_format;
+    attachments[2].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    const VkAttachmentReference depth{2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     const VkAttachmentReference samples{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     const VkAttachmentReference picture{1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{};
@@ -1175,6 +1302,7 @@ private:
     subpass.colorAttachmentCount = 1;
     subpass.pColorAttachments = &samples;
     subpass.pResolveAttachments = &picture;
+    subpass.pDepthStencilAttachment = scene ? &depth : nullptr;
     // Whoever sampled the last picture is done before this one is written, and whoever samples this
     // one waits for it: both are submissions to the same queue.
     VkSubpassDependency dependencies[2]{};
@@ -1184,6 +1312,15 @@ private:
     dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     dependencies[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    if (scene)
+    {
+      // The depth buffer is cleared where the last frame's was still being used.
+      const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+      dependencies[0].srcStageMask |= tests;
+      dependencies[0].dstStageMask |= tests;
+      dependencies[0].srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+      dependencies[0].dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    }
     dependencies[1].srcSubpass = 0;
     dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
     dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1191,13 +1328,13 @@ private:
     dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    info.attachmentCount = 2;
+    info.attachmentCount = scene ? 3 : 2;
     info.pAttachments = attachments;
     info.subpassCount = 1;
     info.pSubpasses = &subpass;
     info.dependencyCount = 2;
     info.pDependencies = dependencies;
-    if (const auto result = _vk.vkCreateRenderPass(_vk.device, &info, nullptr, &_pass); result != VK_SUCCESS)
+    if (const auto result = _vk.vkCreateRenderPass(_vk.device, &info, nullptr, scene ? &_scene_pass : &_pass); result != VK_SUCCESS)
       return failed("vkCreateRenderPass", result);
     return {};
   }
@@ -1248,14 +1385,32 @@ private:
       {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(glyph_t, color)},
       {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(glyph_t, grow)},
     };
-    if (auto made = make_pipeline(draw_type_t::fill, shaders::fill_vertex, shaders::fill_fragment, {0, sizeof(fill_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX}, fill); !made)
+    const VkVertexInputAttributeDescription solid[] = {
+      {0, 0, VK_FORMAT_R16G16_SINT, 0},
+      {1, 0, VK_FORMAT_R32_SFLOAT, offsetof(solid_vertex_t, z)},
+      {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(solid_vertex_t, look)},
+    };
+    // On the map alone, and over a scene: those are other passes, so other pipelines.
+    for (const bool over : {false, true})
+    {
+      const auto pass = over ? _scene_pass : _pass;
+      auto &into = over ? _over_pipelines : _pipelines;
+      if (auto made = make_pipeline(into[0], pass, false, shaders::fill_vertex, shaders::fill_fragment, {0, sizeof(fill_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX}, fill); !made)
+        return made;
+      if (auto made = make_pipeline(into[1], pass, false, shaders::line_vertex, shaders::line_fragment, {0, sizeof(line_segment_t), VK_VERTEX_INPUT_RATE_INSTANCE}, line); !made)
+        return made;
+      if (auto made = make_pipeline(into[2], pass, false, shaders::glyph_vertex, shaders::glyph_fragment, {0, sizeof(glyph_t), VK_VERTEX_INPUT_RATE_INSTANCE}, glyph); !made)
+        return made;
+    }
+    const VkVertexInputBindingDescription corners{0, sizeof(solid_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX};
+    if (auto made = make_pipeline(_scene_pipelines[0], _scene_pass, true, shaders::ground_vertex, shaders::ground_fragment, corners, solid); !made)
       return made;
-    if (auto made = make_pipeline(draw_type_t::line, shaders::line_vertex, shaders::line_fragment, {0, sizeof(line_segment_t), VK_VERTEX_INPUT_RATE_INSTANCE}, line); !made)
+    if (auto made = make_pipeline(_scene_pipelines[1], _scene_pass, true, shaders::solid_vertex, shaders::solid_fragment, corners, solid); !made)
       return made;
-    return make_pipeline(draw_type_t::glyph, shaders::glyph_vertex, shaders::glyph_fragment, {0, sizeof(glyph_t), VK_VERTEX_INPUT_RATE_INSTANCE}, glyph);
+    return make_pipeline(_scene_pipelines[2], _scene_pass, true, shaders::point_vertex, shaders::point_fragment, {0, sizeof(solid_vertex_t), VK_VERTEX_INPUT_RATE_INSTANCE}, solid);
   }
 
-  result_t<void> make_pipeline(draw_type_t type, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, VkVertexInputBindingDescription binding,
+  result_t<void> make_pipeline(VkPipeline &into, VkRenderPass pass, bool depth, std::span<const std::uint32_t> vertex, std::span<const std::uint32_t> fragment, VkVertexInputBindingDescription binding,
                                std::span<const VkVertexInputAttributeDescription> attributes)
   {
     VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
@@ -1286,6 +1441,9 @@ private:
     raster.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     multisample.rasterizationSamples = target_samples;
+    VkPipelineDepthStencilStateCreateInfo hiding{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    hiding.depthTestEnable = hiding.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
+    hiding.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     // Colour is premultiplied and linear; the sRGB format encodes it.
     VkPipelineColorBlendAttachmentState blend{};
     blend.blendEnable = VK_TRUE;
@@ -1308,12 +1466,13 @@ private:
     info.pViewportState = &viewport;
     info.pRasterizationState = &raster;
     info.pMultisampleState = &multisample;
+    info.pDepthStencilState = &hiding;
     info.pColorBlendState = &blending;
     info.pDynamicState = &dynamic;
     info.layout = _layout;
-    info.renderPass = _pass;
+    info.renderPass = pass;
     if (result == VK_SUCCESS)
-      result = _vk.vkCreateGraphicsPipelines(_vk.device, VK_NULL_HANDLE, 1, &info, nullptr, &_pipelines[std::size_t(type)]);
+      result = _vk.vkCreateGraphicsPipelines(_vk.device, VK_NULL_HANDLE, 1, &info, nullptr, &into);
     for (const auto &stage : stages)
     {
       if (stage.module)
@@ -1327,7 +1486,8 @@ private:
   std::shared_ptr<core_t> _core;
   core_t &_vk;
 
-  slot_t _slots[3];
+  // A frame of a map with heights is some submissions, and the CPU should not have to wait for its own.
+  slot_t _slots[8];
   std::size_t _current = 0;
   bool _recording = false;
 
@@ -1339,11 +1499,15 @@ private:
   std::uint64_t _buffer_bytes = 0;
 
   VkRenderPass _pass = VK_NULL_HANDLE;
+  VkRenderPass _scene_pass = VK_NULL_HANDLE;
   VkSampler _sampler = VK_NULL_HANDLE;
   VkDescriptorSetLayout _set_layout = VK_NULL_HANDLE;
   VkDescriptorPool _descriptors = VK_NULL_HANDLE;
   VkPipelineLayout _layout = VK_NULL_HANDLE;
-  VkPipeline _pipelines[3]{};
+  // By draw_type_t, and by scene_type_t.
+  std::array<VkPipeline, 3> _pipelines{};
+  std::array<VkPipeline, 3> _over_pipelines{};
+  std::array<VkPipeline, 3> _scene_pipelines{};
 
   // Only with vulkan_config_t::measure: two timestamps and one set of counts for each slot.
   VkQueryPool _times = VK_NULL_HANDLE;

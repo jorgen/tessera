@@ -215,10 +215,10 @@ struct recorder_t final : gpu::device_t
   {
     to.destroy(target);
   }
-  gpu::result_t<void> render(gpu::target_t target, const std::array<float, 4> &background, std::span<const gpu::draw_t> frame) override
+  gpu::result_t<void> render(gpu::target_t target, const std::array<float, 4> &background, std::span<const gpu::scene_draw_t> scene, std::span<const gpu::draw_t> frame) override
   {
     draws.assign(frame.begin(), frame.end());
-    return to.render(target, background, frame);
+    return to.render(target, background, scene, frame);
   }
   gpu::result_t<std::vector<std::uint8_t>> read(gpu::target_t target) override
   {

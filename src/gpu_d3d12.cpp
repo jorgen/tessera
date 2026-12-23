@@ -369,8 +369,10 @@ public:
     return {.resource = kept->Get(), .keep = kept};
   }
 
-  result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const draw_t> draws) override
+  result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
+    if (!scene.empty())
+      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");

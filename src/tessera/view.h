@@ -73,13 +73,39 @@ struct view_t
   double zoom = 0;
   // Radians the map is turned clockwise by.
   double bearing = 0;
+  // Radians the camera leans back from looking straight down, up to pitch_most. It goes round the
+  // center, which stays in the middle of the picture and as large as the zoom says; what is nearer
+  // is larger.
+  double pitch = 0;
+  // How high the center is, metres: on a hill it is the hill the camera goes round.
+  double ground = 0;
   // Of the target, in its own pixels, and how many of those one logical pixel is.
   gpu::extent_t size;
   double scale = 1;
 
   static constexpr double zoom_most = 20;
+  // From here on the horizon would come into the picture before the hills do.
+  static constexpr double pitch_most = 1.0471975511965976;
+  // How far the camera is from the center, in heights of the picture: it sees 37 degrees of them.
+  static constexpr double camera_heights = 1.5;
 
   [[nodiscard]] double world_pixels() const noexcept;
+  // How many pixels a metre is at the center. The projection stretches the world with the latitude,
+  // so heights are stretched as much.
+  [[nodiscard]] double metre_pixels() const noexcept;
+
+  // A place `altitude` metres up, on the picture. `away` is how far it is from the camera, where the
+  // center is 1: things are drawn 1 / away as large. Behind the camera it is not positive, and x and y
+  // are nothing then.
+  struct seen_t
+  {
+    double x = 0;
+    double y = 0;
+    double away = 1;
+  };
+  [[nodiscard]] seen_t project(world_t world, double altitude) const noexcept;
+
+  // Of what is as high as the center.
   [[nodiscard]] pixel_t to_pixel(world_t world) const noexcept;
   [[nodiscard]] world_t to_world(pixel_t pixel) const noexcept;
 

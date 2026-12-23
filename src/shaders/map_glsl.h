@@ -552,7 +552,433 @@ layout(location = 2) flat
 in vec4 v_color_0;
 void main()
 {
-    entryPointParam_glyph_fragment_0 = v_color_0 * saturate_0(((textureLod((glyphs_0), (v_texel_0 / constants_0.atlas_0), (0.0)).x) - 0.50196081399917603) * 2.0078740119934082 * constants_0.spread_0 * v_distance_0.x + v_distance_0.y + 0.5);
+    entryPointParam_glyph_fragment_0 = v_color_0 * saturate_0(((textureLod((glyphs_0), (v_texel_0 / constants_0.atlas_0), (0.0))).x - 0.50196081399917603) * 2.0078740119934082 * constants_0.spread_0 * v_distance_0.x + v_distance_0.y + 0.5);
+    return;
+}
+)glsl";
+
+inline constexpr char ground_vertex_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+struct Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+};
+layout(std140) uniform block_Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+}constants_0;
+vec4 scene_place_0(vec3 p_0)
+{
+    return constants_0.transform_0 * p_0.x + vec4(constants_0.offset_0, constants_0.target_0) * p_0.y + constants_0.clip_0 * p_0.z + constants_0.color_0;
+}
+vec4 to_scene_clip_space_0(vec4 p_1)
+{
+    vec4 _S1 = p_1;
+    _S1[2] = p_1.z * 2.0 - p_1.w;
+    return _S1;
+}
+vec4 own_first_0()
+{
+    return vec4(constants_0.width_0, constants_0.dash_0, constants_0.gap_0, constants_0.spread_0);
+}
+vec4 own_last_0()
+{
+    return vec4(constants_0.soft_0, constants_0.form_0, constants_0.atlas_0);
+}
+vec3 facing_0(vec4 look_0)
+{
+    return look_0.xyz * 2.0078740119934082 - 1.0078740119934082;
+}
+layout(location = 0)
+out vec2 v_at_0;
+layout(location = 1)
+out float v_away_0;
+layout(location = 2)
+out vec3 v_normal_0;
+layout(location = 0)
+in ivec2 position_0;
+layout(location = 1)
+in float height_0;
+layout(location = 2)
+in vec4 look_1;
+struct Ground_0
+{
+    vec4 position_1;
+    vec2 at_0;
+    float away_0;
+    vec3 normal_0;
+};
+void main()
+{
+    vec2 _S2 = vec2(position_0);
+    vec4 place_0 = scene_place_0(vec3(_S2, height_0));
+    Ground_0 out_0;
+    out_0.position_1 = to_scene_clip_space_0(place_0);
+    vec4 _S3 = own_first_0();
+    out_0.at_0 = _S3.xy * _S2.x + _S3.zw * _S2.y + own_last_0().xy;
+    out_0.away_0 = place_0.w;
+    out_0.normal_0 = facing_0(look_1);
+    Ground_0 _S4 = out_0;
+    gl_Position = out_0.position_1;
+    v_at_0 = _S4.at_0;
+    v_away_0 = _S4.away_0;
+    v_normal_0 = _S4.normal_0;
+    return;
+}
+)glsl";
+
+inline constexpr char ground_fragment_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+uniform sampler2D glyphs_0;
+struct Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+};
+layout(std140) uniform block_Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+}constants_0;
+float saturate_0(float x_0)
+{
+    return clamp(x_0, 0.0, 1.0);
+}
+float lit_0(vec3 normal_0)
+{
+    return max(dot(normalize(normal_0), vec3(-0.5, -0.5, 0.70710676908493042)), 0.0) / 0.70710676908493042;
+}
+vec4 own_last_0()
+{
+    return vec4(constants_0.soft_0, constants_0.form_0, constants_0.atlas_0);
+}
+layout(location = 0)
+out vec4 entryPointParam_ground_fragment_0;
+layout(location = 0)
+in vec2 v_at_0;
+layout(location = 1)
+in float v_away_0;
+layout(location = 2)
+in vec3 v_normal_0;
+void main()
+{
+    vec2 across_0 = dFdx(v_at_0);
+    vec2 down_0 = dFdy(v_at_0);
+    bool _S1 = (dot(across_0, across_0)) > (dot(down_0, down_0));
+    vec2 longer_0;
+    if(_S1)
+    {
+        longer_0 = across_0;
+    }
+    else
+    {
+        longer_0 = down_0;
+    }
+    vec2 shorter_0;
+    if(_S1)
+    {
+        shorter_0 = down_0;
+    }
+    else
+    {
+        shorter_0 = across_0;
+    }
+    vec2 _S2 = longer_0 * (1.0 - length(shorter_0) / max(length(longer_0), 9.999999960041972e-13));
+    const vec4 _S3 = vec4(0.0, 0.0, 0.0, 0.0);
+    int i_0 = 0;
+    vec4 color_1 = _S3;
+    for(;;)
+    {
+        if(i_0 < 6)
+        {
+        }
+        else
+        {
+            break;
+        }
+        vec4 color_2 = color_1 + (textureLod((glyphs_0), (v_at_0 + _S2 * ((float(i_0) + 0.5) / 6.0 - 0.5)), (0.0)));
+        i_0 = i_0 + 1;
+        color_1 = color_2;
+    }
+    vec4 color_3 = color_1 / 6.0;
+    vec4 _S4 = own_last_0();
+    float ends_0 = _S4.z;
+    vec4 _S5 = vec4(color_3.xyz * mix(1.0, min(lit_0(v_normal_0), 1.25), _S4.w), color_3.w);
+    float _S6;
+    if(ends_0 > 0.0)
+    {
+        _S6 = saturate_0((ends_0 - v_away_0) / (ends_0 * 0.12999999523162842));
+    }
+    else
+    {
+        _S6 = 1.0;
+    }
+    entryPointParam_ground_fragment_0 = _S5 * _S6;
+    return;
+}
+)glsl";
+
+inline constexpr char solid_vertex_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+struct Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+};
+layout(std140) uniform block_Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+}constants_0;
+vec4 scene_place_0(vec3 p_0)
+{
+    return constants_0.transform_0 * p_0.x + vec4(constants_0.offset_0, constants_0.target_0) * p_0.y + constants_0.clip_0 * p_0.z + constants_0.color_0;
+}
+vec4 to_scene_clip_space_0(vec4 p_1)
+{
+    vec4 _S1 = p_1;
+    _S1[2] = p_1.z * 2.0 - p_1.w;
+    return _S1;
+}
+vec4 own_first_0()
+{
+    return vec4(constants_0.width_0, constants_0.dash_0, constants_0.gap_0, constants_0.spread_0);
+}
+vec4 premultiplied_linear_0(vec4 c_0)
+{
+    vec3 _S2 = c_0.xyz;
+    float _S3 = c_0.w;
+    return vec4(mix(pow(abs(_S2 + 0.054999999701976776) / 1.0549999475479126, vec3(2.4000000953674316)), _S2 / 12.920000076293945, lessThanEqual(_S2,vec3(0.040449999272823334))) * _S3, _S3);
+}
+vec3 facing_0(vec4 look_0)
+{
+    return look_0.xyz * 2.0078740119934082 - 1.0078740119934082;
+}
+float lit_0(vec3 normal_0)
+{
+    return max(dot(normalize(normal_0), vec3(-0.5, -0.5, 0.70710676908493042)), 0.0) / 0.70710676908493042;
+}
+layout(location = 0)
+out vec4 v_color_0;
+layout(location = 0)
+in ivec2 position_0;
+layout(location = 1)
+in float height_0;
+layout(location = 2)
+in vec4 look_1;
+struct Solid_0
+{
+    vec4 position_1;
+    vec4 color_1;
+};
+void main()
+{
+    Solid_0 out_0;
+    out_0.position_1 = to_scene_clip_space_0(scene_place_0(vec3(vec2(position_0), height_0)));
+    vec4 color_2 = premultiplied_linear_0(own_first_0());
+    out_0.color_1 = vec4(color_2.xyz * (0.5 + 0.5 * lit_0(facing_0(look_1))) * look_1.w, color_2.w);
+    Solid_0 _S4 = out_0;
+    gl_Position = out_0.position_1;
+    v_color_0 = _S4.color_1;
+    return;
+}
+)glsl";
+
+inline constexpr char solid_fragment_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+layout(location = 0)
+out vec4 entryPointParam_solid_fragment_0;
+layout(location = 0)
+in vec4 v_color_0;
+void main()
+{
+    entryPointParam_solid_fragment_0 = v_color_0;
+    return;
+}
+)glsl";
+
+inline constexpr char point_vertex_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+struct Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+};
+layout(std140) uniform block_Constants_0
+{
+    vec4 transform_0;
+    vec2 offset_0;
+    vec2 target_0;
+    vec4 clip_0;
+    vec4 color_0;
+    float width_0;
+    float dash_0;
+    float gap_0;
+    float spread_0;
+    float soft_0;
+    float form_0;
+    vec2 atlas_0;
+}constants_0;
+vec4 scene_place_0(vec3 p_0)
+{
+    return constants_0.transform_0 * p_0.x + vec4(constants_0.offset_0, constants_0.target_0) * p_0.y + constants_0.clip_0 * p_0.z + constants_0.color_0;
+}
+vec4 own_first_0()
+{
+    return vec4(constants_0.width_0, constants_0.dash_0, constants_0.gap_0, constants_0.spread_0);
+}
+vec2 corner_of_0(uint vertex_0)
+{
+    uint index_0;
+    if(vertex_0 < 3U)
+    {
+        index_0 = vertex_0;
+    }
+    else
+    {
+        int _S1;
+        if(vertex_0 == 3U)
+        {
+            _S1 = 2;
+        }
+        else
+        {
+            if(vertex_0 == 4U)
+            {
+                _S1 = 1;
+            }
+            else
+            {
+                _S1 = 3;
+            }
+        }
+        index_0 = uint(_S1);
+    }
+    return vec2(float(index_0 & 1U), float(index_0 >> 1));
+}
+vec4 to_scene_clip_space_0(vec4 p_1)
+{
+    vec4 _S2 = p_1;
+    _S2[2] = p_1.z * 2.0 - p_1.w;
+    return _S2;
+}
+vec4 premultiplied_linear_0(vec4 c_0)
+{
+    vec3 _S3 = c_0.xyz;
+    float _S4 = c_0.w;
+    return vec4(mix(pow(abs(_S3 + 0.054999999701976776) / 1.0549999475479126, vec3(2.4000000953674316)), _S3 / 12.920000076293945, lessThanEqual(_S3,vec3(0.040449999272823334))) * _S4, _S4);
+}
+layout(location = 0) flat
+out vec4 v_color_0;
+layout(location = 0)
+in ivec2 position_0;
+layout(location = 1)
+in float height_0;
+layout(location = 2)
+in vec4 look_0;
+struct Point_0
+{
+    vec4 position_1;
+    vec4 color_1;
+};
+void main()
+{
+    vec4 _S5 = scene_place_0(vec3(vec2(position_0), height_0));
+    vec4 place_0 = _S5;
+    vec4 _S6 = own_first_0();
+    float _S7 = _S5.w;
+    place_0.xy = _S5.xy + (corner_of_0(uint(gl_VertexID)) * 2.0 - 1.0) * max(_S6.z / max(_S7, 0.0010000000474974513), _S6.w) / _S6.xy * _S7;
+    Point_0 out_0;
+    out_0.position_1 = to_scene_clip_space_0(place_0);
+    out_0.color_1 = premultiplied_linear_0(look_0);
+    Point_0 _S8 = out_0;
+    gl_Position = out_0.position_1;
+    v_color_0 = _S8.color_1;
+    return;
+}
+)glsl";
+
+inline constexpr char point_fragment_glsl[] = R"glsl(#version 410 core
+layout(row_major) uniform;
+layout(location = 0)
+out vec4 entryPointParam_point_fragment_0;
+layout(location = 0) flat
+in vec4 v_color_0;
+void main()
+{
+    entryPointParam_point_fragment_0 = v_color_0;
     return;
 }
 )glsl";
