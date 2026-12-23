@@ -1,8 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <set>
+#include <string_view>
 
+#include "../src/shore.h"
 #include "tessera/geometry.h"
 #include "tile_writer.h"
 
@@ -145,8 +149,102 @@ TEST_CASE("geometry: names, and a street in pieces is one line")
   CHECK(found == 1);
 }
 
-TEST_CASE("style: the two looks share their tiles")
+TEST_CASE("geometry: what is too small is left out, and the tile's side is no shore")
 {
+  style_t style;
+  style.shapes = {{.kind = shape_kind_t::fill, .filter = {.layer = "water"}, .least_area = 1000}, {.kind = shape_kind_t::line, .filter = {.layer = "water"}, .least_area = 1000, .shore = true}};
+  writer::layer_t water{.name = "water", .extent = tile_units};
+  // The west of the tile up to a straight shore, with an island 40 across and one of 10; then a pond.
+  water.add(3, {{{0, 0}, {1000, 0}, {1000, 8192}, {0, 8192}}, {{500, 500}, {500, 540}, {540, 540}, {540, 500}}, {{100, 100}, {100, 110}, {110, 110}, {110, 100}}});
+  water.add(3, {{{5000, 5000}, {5020, 5000}, {5020, 5020}, {5000, 5020}}});
+  std::vector<std::byte> tile;
+  water.write(tile);
+  const auto mesh = build_tile(tile, style);
+  REQUIRE(mesh);
+  CHECK(mesh->vertices.size() >= 8);
+  CHECK(std::ranges::none_of(mesh->vertices, [](const auto &v) { return v.x == 110 || v.x == 5000; }));
+  // One side of the sea and four of the island.
+  REQUIRE(mesh->segments.size() == 5);
+  CHECK(mesh->segments[0].x0 == 1000);
+  CHECK(mesh->segments[0].x1 == 1000);
+}
+
+TEST_CASE("geometry: a shore line stops short of the far bank and rounds only headlands")
+{
+  // A canal 40 wide, and a square lake with room, both the right way round.
+  std::vector<gpu::line_segment_t> segments = {{0, 100, 400, 100, 0}, {400, 100, 400, 140, 0}, {400, 140, 0, 140, 0}, {0, 140, 0, 100, 0}, {2000, 2000, 4000, 2000, 0}, {4000, 2000, 4000, 4000, 0}, {4000, 4000, 2000, 4000, 0}, {2000, 4000, 2000, 2000, 0}};
+  auto turned = segments;
+  measure_shores(segments);
+  CHECK(segments[0].along == doctest::Approx(24));
+  CHECK(segments[2].along == doctest::Approx(24));
+  CHECK(segments[4].along == doctest::Approx(shore_most * 0.6f));
+  // The same square as an island: every corner is a headland, and both ends of each side are round.
+  std::ranges::reverse(turned);
+  for (auto &s : turned)
+  {
+    std::swap(s.x0, s.x1);
+    std::swap(s.y0, s.y1);
+  }
+  measure_shores(turned);
+  CHECK(turned[0].along == doctest::Approx(shore_most * 0.6f + 6 * shore_most));
+}
+
+TEST_CASE("geometry: names in capitals, and numbers in their place")
+{
+  style_t style;
+  style.labels = {{.filter = {.layer = "places"}, .capitals = true}, {.filter = {.layer = "roads"}, .along = true, .field = "ref"}};
+  const auto tags = [](const char *key, const char *text) { return std::vector<std::pair<std::string, writer::bytes_t>>{{key, writer::layer_t::text(text)}}; };
+  writer::layer_t places{.name = "places"};
+  for (const char *name : {"Tromsø vest", "Ελλάς", "Қазақстан", "België", "straße ÿ", "東京"})
+    places.add(1, {{{10, 10}}}, tags("name", name));
+  writer::layer_t roads{.name = "roads"};
+  roads.add(2, {{{0, 0}, {100, 0}}}, tags("ref", "E 6\nE 18"));
+  roads.add(2, {{{0, 9}, {100, 9}}}, tags("name", "Storgata"));
+  std::vector<std::byte> tile;
+  places.write(tile);
+  roads.write(tile);
+  const auto mesh = build_tile(tile, style);
+  REQUIRE(mesh);
+  std::vector<std::string> texts;
+  for (const auto &label : mesh->labels)
+    texts.push_back(label.text);
+  CHECK(texts == std::vector<std::string>{"TROMSØ VEST", "ΕΛΛΆΣ", "ҚАЗАҚСТАН", "BELGIË", "STRAßE Ÿ", "東京", "E 6"});
+}
+
+TEST_CASE("style: every look can be named, and refers to nothing it does not have")
+{
+  REQUIRE(styles().size() >= 4);
+  std::set<std::string_view> names;
+  for (const auto &[name, make] : styles())
+  {
+    CAPTURE(name);
+    CHECK(names.insert(name).second);
+    const auto style = make();
+    CHECK(style.background[3] == 1);
+    std::vector<bool> painted(style.shapes.size());
+    for (const auto &layer : style.layers)
+    {
+      REQUIRE(layer.shape < style.shapes.size());
+      painted[layer.shape] = true;
+      CHECK(layer.color[3] > 0);
+      CHECK(layer.zoom_from < layer.zoom_to);
+      if (style.shapes[layer.shape].kind == shape_kind_t::line)
+        CHECK(layer.width.at(layer.zoom_from + 1) > 0);
+      // What a shore measures is where dashes would be counted from.
+      CHECK((layer.form == line_form_t::inside) <= style.shapes[layer.shape].shore);
+      CHECK((layer.dash > 0) <= !style.shapes[layer.shape].shore);
+    }
+    // One that nothing paints is memory in every tile for nothing.
+    CHECK(std::ranges::count(painted, false) == 0);
+    for (const auto &label : style.labels)
+      CHECK(label.size.at(label.zoom_from) > 5);
+  }
+}
+
+TEST_CASE("style: the light and the dark one of a look share their tiles")
+{
+  CHECK(same_tiles(fjord_light(), fjord_dark()));
+  CHECK_FALSE(same_tiles(fjord_light(), shortbread_light()));
   CHECK(same_tiles(shortbread_light(), shortbread_dark()));
   auto other = shortbread_light();
   other.language = "name_en";

@@ -17,7 +17,7 @@ struct Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 };
 layout(std140) uniform block_Constants_0
@@ -32,7 +32,7 @@ layout(std140) uniform block_Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 }constants_0;
 vec2 to_pixels_0(vec2 p_0)
@@ -118,7 +118,7 @@ struct Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 };
 layout(std140) uniform block_Constants_0
@@ -133,7 +133,7 @@ layout(std140) uniform block_Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 }constants_0;
 vec2 corner_of_0(uint vertex_0)
@@ -221,29 +221,72 @@ void main()
     {
         forward_0 = vec2(1.0, 0.0);
     }
-    float half_width_0 = max(constants_0.width_0, 1.0) * 0.5;
-    float reach_0 = half_width_0 + 1.0 + constants_0.soft_0;
-    float _S5 = - reach_0;
-    float _S6 = mix(_S5, len_0 + reach_0, corner_0.x);
-    float _S7 = mix(_S5, reach_0, corner_0.y);
-    vec2 at_1 = vec2(_S6, _S7);
+    vec2 side_0 = vec2(- forward_0.y, forward_0.x);
     float scale_0 = length(constants_0.transform_0.xy);
-    vec2 moved_0 = forward_0 * _S6 + vec2(- forward_0.y, forward_0.x) * _S7;
+    float half_width_0 = max(constants_0.width_0, 1.0) * 0.5;
+    const vec2 _S5 = vec2(1.0, 1.0);
+    vec2 round_ends_0;
+    float half_width_1;
+    if((constants_0.form_0) > 1.5)
+    {
+        float ends_of_0 = floor(along_0 / 512.0);
+        float _S6 = min(half_width_0, (along_0 - ends_of_0 * 512.0) * scale_0);
+        bool _S7;
+        if(ends_of_0 == 1.0)
+        {
+            _S7 = true;
+        }
+        else
+        {
+            _S7 = ends_of_0 == 3.0;
+        }
+        if(_S7)
+        {
+            half_width_1 = 1.0;
+        }
+        else
+        {
+            half_width_1 = 0.0;
+        }
+        float _S8;
+        if(ends_of_0 >= 2.0)
+        {
+            _S8 = 1.0;
+        }
+        else
+        {
+            _S8 = 0.0;
+        }
+        vec2 _S9 = vec2(half_width_1, _S8);
+        half_width_1 = _S6;
+        round_ends_0 = _S9;
+    }
+    else
+    {
+        half_width_1 = half_width_0;
+        round_ends_0 = _S5;
+    }
+    float reach_0 = half_width_1 + 1.0 + constants_0.soft_0;
+    vec2 past_0 = mix(vec2(0.5, 0.5), vec2(reach_0, reach_0), round_ends_0);
+    float _S10 = mix(- past_0.x, len_0 + past_0.y, corner_0.x);
+    float _S11 = mix(- reach_0, reach_0, corner_0.y);
+    vec2 at_1 = vec2(_S10, _S11);
+    vec2 moved_0 = forward_0 * _S10 + side_0 * _S11;
     vec2 back_0 = vec2(dot(moved_0, constants_0.transform_0.xy), dot(moved_0, constants_0.transform_0.zw)) / (scale_0 * scale_0);
     Line_0 out_0;
     out_0.position_0 = to_clip_space_0(a_0 + moved_0);
     out_0.inside_0 = inside_of_0(vec2(ends_0.xy) + back_0);
     out_0.at_0 = at_1;
-    out_0.size_0 = vec2(len_0, half_width_0);
+    out_0.size_0 = vec2(len_0, half_width_1);
     out_0.along_1 = along_0 * scale_0;
     out_0.color_1 = premultiplied_linear_0(constants_0.color_0) * min(constants_0.width_0, 1.0);
-    Line_0 _S8 = out_0;
+    Line_0 _S12 = out_0;
     gl_Position = out_0.position_0;
-    v_inside_0 = _S8.inside_0;
-    v_at_0 = _S8.at_0;
-    v_size_0 = _S8.size_0;
-    v_along_0 = _S8.along_1;
-    v_color_0 = _S8.color_1;
+    v_inside_0 = _S12.inside_0;
+    v_at_0 = _S12.at_0;
+    v_size_0 = _S12.size_0;
+    v_along_0 = _S12.along_1;
+    v_color_0 = _S12.color_1;
     return;
 }
 )glsl";
@@ -262,7 +305,7 @@ struct Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 };
 layout(std140) uniform block_Constants_0
@@ -277,7 +320,7 @@ layout(std140) uniform block_Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 }constants_0;
 float saturate_0(float x_0)
@@ -307,17 +350,42 @@ in vec4 v_color_0;
 void main()
 {
     keep_inside_0(v_inside_0);
-    float coverage_0 = saturate_0((v_size_0.y + 0.5 + constants_0.soft_0 - length(vec2(max(max(- v_at_0.x, v_at_0.x - v_size_0.x), 0.0), v_at_0.y))) / (1.0 + 2.0 * constants_0.soft_0));
+    float _S1 = max(- v_at_0.x, v_at_0.x - v_size_0.x);
+    float _S2 = max(_S1, 0.0);
+    float coverage_0 = saturate_0((v_size_0.y + 0.5 + constants_0.soft_0 - length(vec2(_S2, v_at_0.y))) / (1.0 + 2.0 * constants_0.soft_0));
     float coverage_1;
-    if((constants_0.dash_0) > 0.0)
+    if((v_color_0.w) < 0.99000000953674316)
     {
-        float period_0 = constants_0.dash_0 + constants_0.gap_0;
-        float along_0 = v_along_0 + clamp(v_at_0.x, 0.0, v_size_0.x);
-        coverage_1 = coverage_0 * saturate_0(constants_0.dash_0 * 0.5 + 0.5 - abs(along_0 - period_0 * floor(along_0 / period_0) - constants_0.dash_0 * 0.5));
+        coverage_1 = coverage_0 * saturate_0(0.5 - _S1);
     }
     else
     {
         coverage_1 = coverage_0;
+    }
+    if((constants_0.form_0) > 0.5)
+    {
+        float _S3;
+        if((constants_0.form_0) > 1.5)
+        {
+            _S3 = saturate_0(v_at_0.y + 0.5);
+        }
+        else
+        {
+            _S3 = saturate_0(abs(v_at_0.y) * 0.60000002384185791 + 1.0 - _S2);
+        }
+        coverage_1 = coverage_1 * _S3;
+    }
+    else
+    {
+    }
+    if((constants_0.dash_0) > 0.0)
+    {
+        float period_0 = constants_0.dash_0 + constants_0.gap_0;
+        float along_0 = v_along_0 + clamp(v_at_0.x, 0.0, v_size_0.x);
+        coverage_1 = coverage_1 * saturate_0(constants_0.dash_0 * 0.5 + 0.5 - abs(along_0 - period_0 * floor(along_0 / period_0) - constants_0.dash_0 * 0.5));
+    }
+    else
+    {
     }
     entryPointParam_line_fragment_0 = v_color_0 * coverage_1;
     return;
@@ -338,7 +406,7 @@ struct Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 };
 layout(std140) uniform block_Constants_0
@@ -353,7 +421,7 @@ layout(std140) uniform block_Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 }constants_0;
 vec2 corner_of_0(uint vertex_0)
@@ -451,7 +519,7 @@ struct Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 };
 layout(std140) uniform block_Constants_0
@@ -466,7 +534,7 @@ layout(std140) uniform block_Constants_0
     float gap_0;
     float spread_0;
     float soft_0;
-    float unused_0;
+    float form_0;
     vec2 atlas_0;
 }constants_0;
 uniform sampler2D glyphs_0;

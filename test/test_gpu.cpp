@@ -175,6 +175,40 @@ TEST_CASE("gpu: a line has its width, round ends and dashes")
     });
 }
 
+TEST_CASE("gpu: a line that is round only at bends, and one inside an outline")
+{
+  on_each_device(
+    [](device_t &device)
+    {
+      fixture_t on(device);
+      const auto line = [&](std::vector<line_segment_t> segments, float width, float form)
+      {
+        const auto count = std::uint32_t(segments.size());
+        auto draw = red_draw(draw_type_t::line, on.buffer<line_segment_t>(buffer_kind_t::vertex, segments), count);
+        draw.constants.width = width;
+        draw.constants.form = form;
+        return on.draw({draw});
+      };
+      auto picture = line({{10, 32, 40, 32, 0}, {40, 32, 40, 60, 0}}, 16, 1);
+      CHECK(picture.at(20, 25) == red);
+      CHECK(picture.at(5, 32) == paper);  // no round end
+      CHECK(picture.at(44, 28) != paper); // the outside of the bend
+
+      // To the right of the way it goes, no further than it says, and round where that was asked for.
+      picture = line({{10, 20, 40, 20, 512 * 2 + 100}}, 24, 2);
+      CHECK(picture.at(20, 22) == red);
+      CHECK(picture.at(20, 30) == red);
+      CHECK(picture.at(20, 34) == paper);
+      CHECK(picture.at(20, 17) == paper);
+      CHECK(picture.at(6, 24) == paper);
+      CHECK(picture.at(45, 24) == red);
+      picture = line({{10, 20, 40, 20, 6}}, 24, 2);
+      CHECK(picture.at(20, 24) == red);
+      CHECK(picture.at(20, 28) == paper);
+      CHECK(picture.at(45, 24) == paper);
+    });
+}
+
 TEST_CASE("gpu: a glyph from a distance field, and what is destroyed while it is used")
 {
   on_each_device(

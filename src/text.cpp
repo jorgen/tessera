@@ -12,6 +12,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MODULE_H
+#include FT_OUTLINE_H
 #include <hb.h>
 
 namespace tessera
@@ -34,7 +35,7 @@ font_paths_t font_paths()
   const std::string fonts = std::string(windir ? windir : "C:\\Windows") + "\\Fonts\\";
   out.regular = {fonts + "segoeui.ttf", fonts + "arial.ttf"};
   out.bold = {fonts + "seguisb.ttf", fonts + "segoeuib.ttf", fonts + "arialbd.ttf"};
-  for (const char *name : {"seguisym.ttf", "msyh.ttc", "YuGothR.ttc", "msgothic.ttc", "malgun.ttf", "simsun.ttc", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "gadugi.ttf", "mmrtext.ttf", "himalaya.ttf", "arial.ttf"})
+  for (const char *name : {"seguisym.ttf", "msyh.ttc", "YuGothR.ttc", "msgothic.ttc", "malgun.ttf", "simsun.ttc", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "gadugi.ttf", "mmrtext.ttf", "mvboli.ttf", "monbaiti.ttf", "himalaya.ttf", "arial.ttf"})
     out.fallback.push_back(fonts + name);
 #elif defined(__APPLE__)
   out.regular = {"/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Geneva.ttf"};
@@ -258,10 +259,15 @@ struct text_engine_t::impl_t
 
   atlas_glyph_t draw(std::uint16_t index, std::uint32_t glyph)
   {
-    auto *with = font(index);
+    auto *with = font(index & ~shaped_glyph_t::slanted);
     if (!with || FT_Load_Glyph(with->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0)
       return {};
     auto *slot = with->face->glyph;
+    if ((index & shaped_glyph_t::slanted) && slot->format == FT_GLYPH_FORMAT_OUTLINE)
+    {
+      const FT_Matrix slant{0x10000, 0x3000, 0, 0x10000};
+      FT_Outline_Transform(&slot->outline, &slant);
+    }
     if (slot->format != FT_GLYPH_FORMAT_OUTLINE || slot->outline.n_points == 0 || FT_Render_Glyph(slot, FT_RENDER_MODE_SDF) != 0)
       return {};
     const int width = int(slot->bitmap.width);
@@ -340,15 +346,19 @@ std::expected<std::unique_ptr<text_engine_t>, std::string> text_engine_t::create
   return engine;
 }
 
-const shaped_text_t &text_engine_t::shape(const std::string &text, bool bold)
+const shaped_text_t &text_engine_t::shape(const std::string &text, bool bold, bool italic)
 {
   // A long session passes many names; starting over now and then costs less than keeping an order.
   if (_impl->shaped.size() > 20000)
     _impl->shaped.clear();
-  const std::string key = (bold ? '1' : '0') + text;
+  const std::string key = char('0' + (bold ? 1 : 0) + (italic ? 2 : 0)) + text;
   auto it = _impl->shaped.find(key);
   if (it == _impl->shaped.end())
+  {
     it = _impl->shaped.emplace(key, _impl->shape(text, bold)).first;
+    for (auto &glyph : it->second.glyphs)
+      glyph.font |= italic ? shaped_glyph_t::slanted : 0;
+  }
   return it->second;
 }
 

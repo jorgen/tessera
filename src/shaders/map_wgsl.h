@@ -15,7 +15,7 @@ inline constexpr char map_wgsl[] = R"text(struct Constants_std430_0
     @align(8) gap_0 : f32,
     @align(4) spread_0 : f32,
     @align(16) soft_0 : f32,
-    @align(4) unused_0 : f32,
+    @align(4) form_0 : f32,
     @align(8) atlas_0 : vec2<f32>,
 };
 
@@ -161,20 +161,63 @@ fn line_vertex( _S8 : vertexInput_1, @builtin(vertex_index) vertex_1 : u32) -> L
     {
         forward_0 = vec2<f32>(1.0f, 0.0f);
     }
-    var half_width_0 : f32 = max(constants_0.width_0, 1.0f) * 0.5f;
-    var reach_0 : f32 = half_width_0 + 1.0f + constants_0.soft_0;
-    var _S11 : f32 = - reach_0;
-    var _S12 : f32 = mix(_S11, len_0 + reach_0, corner_0.x);
-    var _S13 : f32 = mix(_S11, reach_0, corner_0.y);
-    var at_1 : vec2<f32> = vec2<f32>(_S12, _S13);
+    var side_0 : vec2<f32> = vec2<f32>(- forward_0.y, forward_0.x);
     var scale_0 : f32 = length(constants_0.transform_0.xy);
-    var moved_0 : vec2<f32> = forward_0 * vec2<f32>(_S12) + vec2<f32>(- forward_0.y, forward_0.x) * vec2<f32>(_S13);
+    var half_width_0 : f32 = max(constants_0.width_0, 1.0f) * 0.5f;
+    const _S11 : vec2<f32> = vec2<f32>(1.0f, 1.0f);
+    var round_ends_0 : vec2<f32>;
+    var half_width_1 : f32;
+    if(((constants_0.form_0) > 1.5f))
+    {
+        var ends_of_0 : f32 = floor(_S8.along_1 / 512.0f);
+        var _S12 : f32 = min(half_width_0, (_S8.along_1 - ends_of_0 * 512.0f) * scale_0);
+        var _S13 : bool;
+        if(ends_of_0 == 1.0f)
+        {
+            _S13 = true;
+        }
+        else
+        {
+            _S13 = ends_of_0 == 3.0f;
+        }
+        if(_S13)
+        {
+            half_width_1 = 1.0f;
+        }
+        else
+        {
+            half_width_1 = 0.0f;
+        }
+        var _S14 : f32;
+        if((ends_of_0 >= 2.0f))
+        {
+            _S14 = 1.0f;
+        }
+        else
+        {
+            _S14 = 0.0f;
+        }
+        var _S15 : vec2<f32> = vec2<f32>(half_width_1, _S14);
+        half_width_1 = _S12;
+        round_ends_0 = _S15;
+    }
+    else
+    {
+        half_width_1 = half_width_0;
+        round_ends_0 = _S11;
+    }
+    var reach_0 : f32 = half_width_1 + 1.0f + constants_0.soft_0;
+    var past_0 : vec2<f32> = mix(vec2<f32>(0.5f, 0.5f), vec2<f32>(reach_0, reach_0), round_ends_0);
+    var _S16 : f32 = mix(- past_0.x, len_0 + past_0.y, corner_0.x);
+    var _S17 : f32 = mix(- reach_0, reach_0, corner_0.y);
+    var at_1 : vec2<f32> = vec2<f32>(_S16, _S17);
+    var moved_0 : vec2<f32> = forward_0 * vec2<f32>(_S16) + side_0 * vec2<f32>(_S17);
     var back_0 : vec2<f32> = vec2<f32>(dot(moved_0, constants_0.transform_0.xy), dot(moved_0, constants_0.transform_0.zw)) / vec2<f32>((scale_0 * scale_0));
     var out_1 : Line_0;
     out_1.position_3 = to_clip_space_0(a_0 + moved_0);
     out_1.inside_3 = inside_of_0(_S9 + back_0);
     out_1.at_0 = at_1;
-    out_1.size_0 = vec2<f32>(len_0, half_width_0);
+    out_1.size_0 = vec2<f32>(len_0, half_width_1);
     out_1.along_0 = _S8.along_1 * scale_0;
     out_1.color_3 = premultiplied_linear_0(constants_0.color_0) * vec4<f32>(min(constants_0.width_0, 1.0f));
     return out_1;
@@ -195,25 +238,45 @@ struct pixelInput_1
 };
 
 @fragment
-fn line_fragment( _S14 : pixelInput_1, @builtin(position) position_4 : vec4<f32>) -> pixelOutput_1
+fn line_fragment( _S18 : pixelInput_1, @builtin(position) position_4 : vec4<f32>) -> pixelOutput_1
 {
-    keep_inside_0(_S14.inside_4);
-    var _S15 : f32 = _S14.at_2.x;
-    var _S16 : f32 = _S14.size_1.x;
-    var coverage_0 : f32 = saturate((_S14.size_1.y + 0.5f + constants_0.soft_0 - length(vec2<f32>(max(max(- _S15, _S15 - _S16), 0.0f), _S14.at_2.y))) / (1.0f + 2.0f * constants_0.soft_0));
+    keep_inside_0(_S18.inside_4);
+    var _S19 : f32 = _S18.at_2.x;
+    var _S20 : f32 = _S18.size_1.x;
+    var _S21 : f32 = max(- _S19, _S19 - _S20);
+    var _S22 : f32 = max(_S21, 0.0f);
+    var _S23 : f32 = _S18.at_2.y;
+    var coverage_0 : f32 = saturate((_S18.size_1.y + 0.5f + constants_0.soft_0 - length(vec2<f32>(_S22, _S23))) / (1.0f + 2.0f * constants_0.soft_0));
     var coverage_1 : f32;
-    if(((constants_0.dash_0) > 0.0f))
+    if(((_S18.color_4.w) < 0.99000000953674316f))
     {
-        var period_0 : f32 = constants_0.dash_0 + constants_0.gap_0;
-        var along_3 : f32 = _S14.along_2 + clamp(_S15, 0.0f, _S16);
-        coverage_1 = coverage_0 * saturate(constants_0.dash_0 * 0.5f + 0.5f - abs(along_3 - period_0 * floor(along_3 / period_0) - constants_0.dash_0 * 0.5f));
+        coverage_1 = coverage_0 * saturate(0.5f - _S21);
     }
     else
     {
         coverage_1 = coverage_0;
     }
-    var _S17 : pixelOutput_1 = pixelOutput_1( _S14.color_4 * vec4<f32>(coverage_1) );
-    return _S17;
+    if(((constants_0.form_0) > 0.5f))
+    {
+        var _S24 : f32;
+        if(((constants_0.form_0) > 1.5f))
+        {
+            _S24 = saturate(_S23 + 0.5f);
+        }
+        else
+        {
+            _S24 = saturate(abs(_S23) * 0.60000002384185791f + 1.0f - _S22);
+        }
+        coverage_1 = coverage_1 * _S24;
+    }
+    if(((constants_0.dash_0) > 0.0f))
+    {
+        var period_0 : f32 = constants_0.dash_0 + constants_0.gap_0;
+        var along_3 : f32 = _S18.along_2 + clamp(_S19, 0.0f, _S20);
+        coverage_1 = coverage_1 * saturate(constants_0.dash_0 * 0.5f + 0.5f - abs(along_3 - period_0 * floor(along_3 / period_0) - constants_0.dash_0 * 0.5f));
+    }
+    var _S25 : pixelOutput_1 = pixelOutput_1( _S18.color_4 * vec4<f32>(coverage_1) );
+    return _S25;
 }
 
 struct Glyph_0
@@ -234,16 +297,16 @@ struct vertexInput_2
 };
 
 @vertex
-fn glyph_vertex( _S18 : vertexInput_2, @builtin(vertex_index) vertex_2 : u32) -> Glyph_0
+fn glyph_vertex( _S26 : vertexInput_2, @builtin(vertex_index) vertex_2 : u32) -> Glyph_0
 {
     var corner_1 : vec2<f32> = corner_of_0(vertex_2);
-    var p_3 : vec2<f32> = _S18.box_0.xy + corner_1 * _S18.box_0.zw;
-    var axis_0 : vec2<f32> = _S18.pen_axis_0.zw;
+    var p_3 : vec2<f32> = _S26.box_0.xy + corner_1 * _S26.box_0.zw;
+    var axis_0 : vec2<f32> = _S26.pen_axis_0.zw;
     var out_2 : Glyph_0;
-    out_2.position_5 = to_clip_space_0(_S18.pen_axis_0.xy + axis_0 * vec2<f32>(p_3.x) + vec2<f32>(- axis_0.y, axis_0.x) * vec2<f32>(p_3.y));
-    out_2.texel_0 = vec2<f32>(_S18.texels_0.xy) + corner_1 * vec2<f32>(_S18.texels_0.zw);
-    out_2.distance_0 = vec2<f32>(length(axis_0) * _S18.box_0.z / f32(_S18.texels_0.z), _S18.grow_0);
-    out_2.color_5 = premultiplied_linear_0(_S18.color_6);
+    out_2.position_5 = to_clip_space_0(_S26.pen_axis_0.xy + axis_0 * vec2<f32>(p_3.x) + vec2<f32>(- axis_0.y, axis_0.x) * vec2<f32>(p_3.y));
+    out_2.texel_0 = vec2<f32>(_S26.texels_0.xy) + corner_1 * vec2<f32>(_S26.texels_0.zw);
+    out_2.distance_0 = vec2<f32>(length(axis_0) * _S26.box_0.z / f32(_S26.texels_0.z), _S26.grow_0);
+    out_2.color_5 = premultiplied_linear_0(_S26.color_6);
     return out_2;
 }
 
@@ -260,10 +323,10 @@ struct pixelInput_2
 };
 
 @fragment
-fn glyph_fragment( _S19 : pixelInput_2, @builtin(position) position_6 : vec4<f32>) -> pixelOutput_2
+fn glyph_fragment( _S27 : pixelInput_2, @builtin(position) position_6 : vec4<f32>) -> pixelOutput_2
 {
-    var _S20 : pixelOutput_2 = pixelOutput_2( _S19.color_7 * vec4<f32>(saturate(((textureSampleLevel((glyphs_texture_0), (glyphs_sampler_0), (_S19.texel_1 / constants_0.atlas_0), (0.0f)).x) - 0.50196081399917603f) * 2.0078740119934082f * constants_0.spread_0 * _S19.distance_1.x + _S19.distance_1.y + 0.5f)) );
-    return _S20;
+    var _S28 : pixelOutput_2 = pixelOutput_2( _S27.color_7 * vec4<f32>(saturate(((textureSampleLevel((glyphs_texture_0), (glyphs_sampler_0), (_S27.texel_1 / constants_0.atlas_0), (0.0f)).x) - 0.50196081399917603f) * 2.0078740119934082f * constants_0.spread_0 * _S27.distance_1.x + _S27.distance_1.y + 0.5f)) );
+    return _S28;
 }
 
 )text";

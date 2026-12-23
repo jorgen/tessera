@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -34,11 +36,12 @@ struct by_zoom_t
   friend bool operator==(const by_zoom_t &, const by_zoom_t &) = default;
 };
 
-// Which features of a tile: those of a layer whose `kind` is one of these, whose flags are so (one
-// a feature does not have is false), and whose `admin_level` is this.
+// Which features of a tile: those of a layer whose `key` is one of these kinds, whose flags are so
+// (one a feature does not have is false), and whose `admin_level` is this.
 struct filter_t
 {
   std::string layer;
+  std::string key = "kind";
   std::vector<std::string> kinds; // empty for any
   std::vector<std::pair<std::string, bool>> flags;
   int admin_level = 0; // 0 for any
@@ -55,7 +58,23 @@ struct shape_t
 {
   shape_kind_t kind = shape_kind_t::fill;
   filter_t filter;
+  // Rings of a polygon with less area than this are left out, in square units of a tile: a pixel is
+  // 256 of them where a tile is as large as it is meant to be shown. A country's ponds and the
+  // clearings in its woods are most of a tile's bytes, and too small to see.
+  float least_area = 0;
+  // For an outline drawn with line_form_t::inside: it is measured how far each part of it is from the
+  // other shore, and the line stops short of that, so that it does not cross a river to its far bank.
+  // Its dashes have no length to go by then.
+  bool shore = false;
   friend bool operator==(const shape_t &, const shape_t &) = default;
+};
+
+// How a line ends, and which side of it there is (gpu::constants_t::form).
+enum class line_form_t : std::uint8_t
+{
+  round,
+  joined, // round only at bends: the edge of a road, which should not go across the next one
+  inside, // of a polygon's outline, only the half that is in the polygon
 };
 
 struct layer_t
@@ -69,6 +88,13 @@ struct layer_t
   float gap = 0;
   float zoom_from = 0;
   float zoom_to = 99;
+  // It comes in over this many levels from `zoom_from`.
+  float fade = 0;
+  line_form_t form = line_form_t::round;
+  float soft = 0; // how many logical pixels its edges fade over
+  // Moved right and down on the picture, whichever way the map is turned, in logical pixels: a
+  // building's shadow.
+  by_zoom_t shift;
 };
 
 struct label_style_t
@@ -84,6 +110,22 @@ struct label_style_t
   int priority = 0;
   float zoom_from = 0;
   float zoom_to = 99;
+  // The tag that is written, where it is not the name: "ref" for a road's number.
+  std::string field;
+  bool italic = false;
+  bool capitals = false;
+  float spacing = 0; // between letters, in ems; not in scripts whose letters join
+  // Shown when what it names is this many logical pixels across, going by its `way_area`; so a map
+  // of a country names its lakes and not its ponds.
+  float least_size = 0;
+  float room = 3; // kept free around it, logical pixels
+  // Broken into lines longer than this many ems, where there are spaces. 0 for never.
+  float wrap = 0;
+  // A plate behind it, a road's shield: an `along` name is then upright on its road. None if clear.
+  color_t plate{};
+  color_t plate_edge{};
+  // A dot on the place, this large, with the name above it.
+  by_zoom_t dot;
 };
 
 struct style_t
@@ -96,10 +138,23 @@ struct style_t
   std::string language;
 };
 
-// Two looks for OpenStreetMap's own vector tiles, which follow the Shortbread schema
-// (shortbread-tiles.org). They have the same shapes.
+// Looks for OpenStreetMap's own vector tiles, which follow the Shortbread schema
+// (shortbread-tiles.org). The light and the dark one of a pair have the same shapes.
+//
+// fjord is the one to use: quiet ground, water that is paler along the shore, roads told apart by
+// width before colour. shortbread is a plain map in the usual colours.
+[[nodiscard]] style_t fjord_light();
+[[nodiscard]] style_t fjord_dark();
 [[nodiscard]] style_t shortbread_light();
 [[nodiscard]] style_t shortbread_dark();
+
+// All of them by name, "fjord-light" first.
+struct named_style_t
+{
+  std::string_view name;
+  style_t (*make)();
+};
+[[nodiscard]] std::span<const named_style_t> styles() noexcept;
 
 // Whether tiles cut up for one can be drawn with the other.
 [[nodiscard]] bool same_tiles(const style_t &a, const style_t &b);

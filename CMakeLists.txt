@@ -56,7 +56,7 @@ if(APPLE AND NOT EMSCRIPTEN)
 endif()
 
 add_library(tessera STATIC
-    src/view.cpp src/quadtree.cpp src/mvt.cpp src/style.cpp src/geometry.cpp src/text.cpp src/labels.cpp src/source.cpp src/map.cpp)
+    src/view.cpp src/quadtree.cpp src/mvt.cpp src/style.cpp src/geometry.cpp src/shore.cpp src/text.cpp src/labels.cpp src/source.cpp src/map.cpp)
 add_library(tessera::tessera ALIAS tessera)
 target_link_libraries(tessera PUBLIC tessera_gpu vio PRIVATE tessera_freetype tessera_harfbuzz)
 target_include_directories(tessera SYSTEM PRIVATE "${earcut_SOURCE_DIR}/include")
@@ -78,7 +78,7 @@ endif()
 
 if(TESSERA_BUILD_TESTS)
     enable_testing()
-    add_executable(tessera_tests test/main.cpp test/test_quadtree.cpp test/test_mvt.cpp test/test_geometry.cpp test/test_gpu.cpp test/test_map.cpp)
+    add_executable(tessera_tests test/main.cpp test/test_quadtree.cpp test/test_mvt.cpp test/test_geometry.cpp test/test_labels.cpp test/test_gpu.cpp test/test_map.cpp)
     target_include_directories(tessera_tests PRIVATE "${doctest_SOURCE_DIR}")
     target_link_libraries(tessera_tests PRIVATE tessera)
     target_compile_definitions(tessera_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)

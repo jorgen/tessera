@@ -10,6 +10,7 @@ cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ./build/tessera_viewer 59.9115 10.7450 13.5
 ./build/tessera_snapshot oslo.ppm 59.9115 10.7450 14 1200 900
+./build/tessera_snapshot dark.ppm 59.9115 10.7450 14 1200 900 1 0 fjord-dark
 ```
 
 On Windows run `vcvars64.bat` first. Go and, on Windows, NASM have to be on `PATH`, for vio's
@@ -29,7 +30,7 @@ In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 | `tessera/quadtree.h` | Which tiles a view needs, and what stands in for one that has not come. |
 | `tessera/source.h` | Tiles over HTTPS on [vio](https://github.com/jorgen/vio), with a cache on disk. |
 | `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread. |
-| `tessera/style.h` | What is drawn and how, as data. A light and a dark look for the Shortbread schema. |
+| `tessera/style.h` | What is drawn and how, as data. Two looks for the Shortbread schema, each light and dark: `fjord`, the default, and the plainer `shortbread`. |
 | `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType, and which of them there is room for. |
 | `tessera/map.h` | All of it together: `map->render(target, view)`. |
 

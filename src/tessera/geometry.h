@@ -28,6 +28,7 @@ struct tile_label_t
   // One point, or the line to write along. In tile_units.
   std::vector<gpu::fill_vertex_t> points;
   double population = 0;
+  double area = 0; // of what it names, square metres as the projection has them; 0 if not known
 };
 
 struct tile_mesh_t

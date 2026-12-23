@@ -137,7 +137,12 @@ struct constants_t
   float spread = 0;
   // line: how many pixels its edges fade over beyond the one that smooths them. 0 is a sharp line.
   float soft = 0;
-  float unused = 0;
+  // line: 0 has round ends. 1 rounds only the outside of a bend, so that where a line ends its edge
+  // does not go across the one it meets. 2 is that, and only the side to the right of the way the
+  // segment goes (y is down): the inside of a polygon's outline. It is then no wider on that side
+  // than the segment's `along` modulo 512, and its start and its end are only rounded if 512 and 1024
+  // were added to that.
+  float form = 0;
   // glyph: the size of its texture.
   float atlas[2] = {1, 1};
 };

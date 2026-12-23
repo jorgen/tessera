@@ -107,7 +107,9 @@ std::array<int, 3> pixel(const std::vector<std::uint8_t> &picture, int x, int y)
 
 TEST_CASE("map: tiles are loaded, drawn where they are, and named")
 {
-  with_map({},
+  map_config_t config;
+  config.style = shortbread_light(); // whose water is one colour up to the shore
+  with_map(std::move(config),
            [](vio::event_loop_t &loop, gpu::device_t &device, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
            {
              // The tile 6/33/18 fills the picture.

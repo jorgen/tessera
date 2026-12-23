@@ -1,10 +1,13 @@
 // A map as a picture, with no window: what the library needs is a loop, a device and a source.
 //
-//   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [dark]]]]
+//   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [style]]]]
+//
+// A style is one of tessera::styles(), such as fjord-light, which is what it is without one.
 //
 // TESSERA_TILES is another place to get tiles from: a URL with {z}, {x} and {y} in it. TESSERA_API is
 // what to draw with: vulkan, gl, d3d11, d3d12 or metal.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +30,7 @@ struct options_t
 {
   const char *path = nullptr;
   tessera::view_t view;
-  bool dark = false;
+  tessera::style_t (*style)() = tessera::fjord_light;
 };
 
 vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, const options_t &options)
@@ -37,8 +40,7 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
     from.url = url;
   const auto source = tessera::make_http_source(loop, from);
   tessera::map_config_t config;
-  if (options.dark)
-    config.style = tessera::shortbread_dark();
+  config.style = options.style();
   auto map = tessera::map_t::create(loop, device, *source, std::move(config));
   auto target = device.create_target(options.view.size);
   if (!map || !target)
@@ -86,7 +88,7 @@ int main(int argc, char **argv)
 {
   if (argc < 5)
   {
-    std::println(stderr, "tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing [dark]]]]");
+    std::println(stderr, "tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing [style]]]]");
     return 2;
   }
   const auto number = [&](int i, double otherwise) { return argc > i ? std::atof(argv[i]) : otherwise; };
@@ -98,7 +100,20 @@ int main(int argc, char **argv)
   options.view.scale = number(7, 1);
   options.view.bearing = number(8, 0) * std::numbers::pi / 180;
   options.view.normalize();
-  options.dark = argc > 9 && std::string_view(argv[9]) == "dark";
+  if (argc > 9)
+  {
+    const auto styles = tessera::styles();
+    const auto found = std::ranges::find(styles, std::string_view(argv[9]), &tessera::named_style_t::name);
+    if (found == styles.end())
+    {
+      std::print(stderr, "there is no style {}; there are", argv[9]);
+      for (const auto &style : styles)
+        std::print(stderr, " {}", style.name);
+      std::println(stderr, "");
+      return 2;
+    }
+    options.style = found->make;
+  }
 
   auto device = tessera::gpu::create_device(tessera::gpu::api_from_environment());
   if (!device)

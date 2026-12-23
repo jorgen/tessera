@@ -7,6 +7,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace tessera
 {
@@ -105,20 +106,65 @@ struct placer_t
   text_engine_t &text;
   taken_t taken;
   placed_labels_t out;
+  std::vector<plate_t> edges, plates, dots;
   // Where each street's name is already, so that it is not repeated at every corner.
   std::unordered_map<std::string_view, std::vector<pixel_t>> written;
   std::vector<pen_t> pens;
 
   // How far below the middle of a line of text its baseline is, in ems: half a capital's height.
   static constexpr float baseline = 0.35f;
+  static constexpr float leading = 1.12f;
 
-  void write(const shaped_text_t &shaped, const label_style_t &style, float size)
+  // Letters are set apart only where they stand apart: from Hebrew on, scripts join them or put marks
+  // on them.
+  static float spacing_of(const label_style_t &style, std::string_view name)
+  {
+    return std::ranges::any_of(name, [](char c) { return std::uint8_t(c) >= 0xd6; }) ? 0.0f : style.spacing;
+  }
+
+  static plate_t segment(float x0, float x1, float y, float width, const color_t &color)
+  {
+    const auto unit = [](float v) { return std::int16_t(std::clamp(std::lround(v * plate_t::units), -32767L, 32767L)); };
+    return {.line = {unit(x0), unit(y), unit(x1), unit(y)}, .width = width, .color = color};
+  }
+
+  // A name in lines of about the same length.
+  std::vector<std::string> lines_of(const std::string &name, const label_style_t &style)
+  {
+    const auto width = [&](const std::string &part) { return text.shape(part, style.bold, style.italic).width; };
+    const float all = width(name);
+    if (style.wrap <= 0 || all <= style.wrap || name.find(' ') == std::string::npos)
+      return {name};
+    const float wanted = all / std::ceil(all / style.wrap);
+    std::vector<std::string> lines;
+    std::string line;
+    for (std::size_t from = 0; from < name.size();)
+    {
+      const auto space = std::min(name.find(' ', from), name.size());
+      const auto word = name.substr(from, space - from);
+      const auto longer = line.empty() ? word : line + ' ' + word;
+      // The word goes where it leaves the line closest to what is wanted.
+      if (!line.empty() && width(longer) - wanted > wanted - width(line))
+      {
+        lines.push_back(std::exchange(line, word));
+      }
+      else
+      {
+        line = longer;
+      }
+      from = space + 1;
+    }
+    lines.push_back(line);
+    return lines;
+  }
+
+  void write(const shaped_text_t &shaped, const label_style_t &style, float size, const color_t &around)
   {
     const float scale = size / float(text_engine_t::em_texels);
     // The outlines of all of it first: one glyph's would cover part of the glyph before.
     for (const bool halo : {true, false})
     {
-      if (halo && style.halo[3] <= 0)
+      if (halo && around[3] <= 0)
         continue;
       for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
       {
@@ -130,27 +176,75 @@ struct placer_t
                               .axis = {pens[i].cos * scale, pens[i].sin * scale},
                               .box = {float(where.left), float(where.top), float(where.width), float(where.height)},
                               .texels = {where.x, where.y, where.width, where.height},
-                              .color = to_bytes(halo ? style.halo : style.color),
+                              .color = to_bytes(halo ? around : style.color),
                               .grow = halo ? float(1.4 * view.scale) : 0.0f});
       }
     }
-    ++out.labels;
   }
 
   void at_point(const candidate_t &candidate, float size)
   {
-    const auto &shaped = text.shape(candidate.label->text, candidate.style->bold);
-    const auto [x, y] = candidate.points.front();
-    const float half = shaped.width * size * 0.5f;
-    const float pad = float(3 * view.scale);
-    const box_t box{float(x) - half - pad, float(y) - size * 0.6f - pad, float(x) + half + pad, float(y) + size * 0.6f + pad};
-    if (shaped.glyphs.empty() || box.right < 0 || box.bottom < 0 || box.left > float(view.size.width) || box.top > float(view.size.height) || !taken.free(box))
+    const auto &style = *candidate.style;
+    const auto &at = candidate.points.front();
+    const auto lines = lines_of(candidate.label->text, style);
+    const float spacing = spacing_of(style, candidate.label->text);
+    const float dot = style.dot.at(view.zoom) * float(view.scale);
+    float widest = 0;
+    for (const auto &line : lines)
+    {
+      const auto &shaped = text.shape(line, style.bold, style.italic);
+      widest = std::max(widest, (shaped.width + spacing * (float(shaped.glyphs.size()) - 1)) * size);
+    }
+    const float x = float(at.x);
+    const float tall = (1.2f + leading * float(lines.size() - 1)) * size;
+    // A name over its dot, or in the middle of its place.
+    const float bottom = dot > 0 ? float(at.y) - dot * 0.5f + size * 0.1f : float(at.y) + tall * 0.5f;
+    const float pad = float(style.room * view.scale);
+    const box_t box{x - widest * 0.5f - pad, bottom - tall - pad, x + widest * 0.5f + pad, bottom + (dot > 0 ? dot : 0) + pad};
+    if (widest <= 0 || box.right < 0 || box.bottom < 0 || box.left > float(view.size.width) || box.top > float(view.size.height) || !taken.free(box))
       return;
     taken.take(box);
+    if (dot > 0)
+    {
+      dots.push_back(segment(x, x, float(at.y), dot + float(2 * view.scale), style.halo));
+      dots.push_back(segment(x, x, float(at.y), dot, style.color));
+    }
+    for (std::size_t i = 0; i < lines.size(); ++i)
+      write_level(text.shape(lines[i], style.bold, style.italic), style, size, spacing, x, bottom - tall + (0.6f + leading * float(i)) * size);
+    ++out.labels;
+  }
+
+  // On one line, with its middle there.
+  void write_level(const shaped_text_t &shaped, const label_style_t &style, float size, float spacing, float x, float y)
+  {
+    const float left = x - (shaped.width + spacing * (float(shaped.glyphs.size()) - 1)) * size * 0.5f;
     pens.clear();
-    for (const auto &glyph : shaped.glyphs)
-      pens.push_back({float(x) - half + glyph.x * size, float(y) + (baseline + glyph.y) * size, 1, 0});
-    write(shaped, *candidate.style, size);
+    for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
+      pens.push_back({left + (shaped.glyphs[i].x + spacing * float(i)) * size, y + (baseline + shaped.glyphs[i].y) * size, 1, 0});
+    // A shield is what makes its number stand out.
+    write(shaped, style, size, style.plate[3] > 0 ? color_t{} : style.halo);
+  }
+
+  void shield(const candidate_t &candidate, const shaped_text_t &shaped, float size, pixel_t at)
+  {
+    const auto &style = *candidate.style;
+    const float x = float(at.x);
+    const float y = float(at.y);
+    const float height = size * 1.45f;
+    const float half = std::max(shaped.width * size * 0.5f - size * 0.25f, 0.0f);
+    const float pad = float(style.room * view.scale) + height * 0.5f;
+    const box_t box{x - half - pad, y - pad, x + half + pad, y + pad};
+    if (at.x < 0 || at.y < 0 || at.x > view.size.width || at.y > view.size.height || !taken.free(box))
+      return;
+    auto &others = written[candidate.label->text];
+    if (std::ranges::any_of(others, [&](const pixel_t &other) { return std::hypot(other.x - at.x, other.y - at.y) < 320 * view.scale; }))
+      return;
+    others.push_back(at);
+    taken.take(box);
+    edges.push_back(segment(x - half, x + half, y, height + float(2 * view.scale), style.plate_edge));
+    plates.push_back(segment(x - half, x + half, y, height, style.plate));
+    write_level(shaped, style, size, 0, x, y);
+    ++out.labels;
   }
 
   void along_line(const candidate_t &candidate, float size)
@@ -159,18 +253,41 @@ struct placer_t
     double length = 0;
     for (std::size_t i = 0; i + 1 < points.size(); ++i)
       length += std::hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
-    const auto &shaped = text.shape(candidate.label->text, candidate.style->bold);
-    const double width = shaped.width * size;
+    const auto &shaped = text.shape(candidate.label->text, candidate.style->bold, candidate.style->italic);
+    if (candidate.style->plate[3] > 0)
+    {
+      // From the middle outwards, in case that is taken or out of sight.
+      const int places = std::clamp(int(length / (160 * view.scale)), 1, 16);
+      for (int i = 0; i < places && length > size; ++i)
+        shield(candidate, shaped, size, place_at(points, length * (0.5 + (i % 2 ? 0.5 : -0.5) * ((i + 1) / 2 * 2) / (places + 1))));
+      return;
+    }
+    const float spacing = spacing_of(*candidate.style, candidate.label->text);
+    const double width = (shaped.width + spacing * (float(shaped.glyphs.size()) - 1)) * size;
     if (shaped.glyphs.empty() || width + size > length)
       return;
     // Once in the middle, or as often as there is plenty of room.
     const double apart = 350 * view.scale + width;
     const int times = std::max(1, int(length / apart));
     for (int i = 0; i < times; ++i)
-      try_along(candidate, shaped, size, length * (i + 0.5) / times - width * 0.5, width);
+      try_along(candidate, shaped, size, length * (i + 0.5) / times - width * 0.5, width, spacing);
   }
 
-  void try_along(const candidate_t &candidate, const shaped_text_t &shaped, float size, double start, double width)
+  static pixel_t place_at(const std::vector<pixel_t> &points, double distance)
+  {
+    for (std::size_t i = 0; i + 1 < points.size(); ++i)
+    {
+      const double dx = points[i + 1].x - points[i].x;
+      const double dy = points[i + 1].y - points[i].y;
+      const double length = std::hypot(dx, dy);
+      if (length > 0 && distance <= length)
+        return {points[i].x + dx * distance / length, points[i].y + dy * distance / length};
+      distance -= length;
+    }
+    return points.back();
+  }
+
+  void try_along(const candidate_t &candidate, const shaped_text_t &shaped, float size, double start, double width, float spacing)
   {
     const auto &points = candidate.points;
     // Where `distance` down the line is, and which way the line goes there.
@@ -206,9 +323,10 @@ struct placer_t
     pens.clear();
     std::vector<box_t> boxes;
     std::optional<double> before;
-    for (const auto &glyph : shaped.glyphs)
+    for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
     {
-      const double centre = (glyph.x + glyph.advance * 0.5) * size;
+      const auto &glyph = shaped.glyphs[i];
+      const double centre = (glyph.x + spacing * double(i) + glyph.advance * 0.5) * size;
       const auto place = find(turn > 0 ? start + centre : start + width - centre);
       const double dx = place.dx * turn;
       const double dy = place.dy * turn;
@@ -228,7 +346,8 @@ struct placer_t
     for (const auto &box : boxes)
       taken.take(box);
     others.push_back({middle.x, middle.y});
-    write(shaped, *candidate.style, size);
+    write(shaped, *candidate.style, size, candidate.style->halo);
+    ++out.labels;
   }
 };
 } // namespace
@@ -250,6 +369,9 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
     {
       const auto &look = style.labels[label.style];
       if (view.zoom < look.zoom_from || view.zoom >= look.zoom_to)
+        continue;
+      // The world is some 40 million metres across.
+      if (look.least_size > 0 && std::sqrt(label.area) / 40075016.7 * 512 * std::exp2(view.zoom) < look.least_size)
         continue;
       if (!look.along)
       {
@@ -275,13 +397,13 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
   std::ranges::stable_sort(candidates,
                            [](const candidate_t &a, const candidate_t &b)
                            {
-                             return std::tuple(a.style->priority, -a.label->population, std::string_view(a.label->text)) < std::tuple(b.style->priority, -b.label->population, std::string_view(b.label->text));
+                             return std::tuple(a.style->priority, -a.label->population, -a.label->area, std::string_view(a.label->text)) < std::tuple(b.style->priority, -b.label->population, -b.label->area, std::string_view(b.label->text));
                            });
 
   for (;;)
   {
     const auto generation = text.generation();
-    placer_t placer{.view = view, .text = text, .taken = taken_t(view.size, float(64 * view.scale)), .out = {}, .written = {}, .pens = {}};
+    placer_t placer{.view = view, .text = text, .taken = taken_t(view.size, float(64 * view.scale)), .out = {}, .edges = {}, .plates = {}, .dots = {}, .written = {}, .pens = {}};
     for (const auto &candidate : candidates)
     {
       const float size = candidate.style->size.at(view.zoom) * float(view.scale);
@@ -293,7 +415,15 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
     // The atlas was emptied on the way, so what was placed before that is somewhere else now. It has
     // room for far more than one picture shows, so the second time nothing is emptied.
     if (generation == text.generation())
+    {
+      // By look, so that each is one draw: the edges of all shields are under all of them.
+      for (auto *list : {&placer.dots, &placer.edges, &placer.plates})
+      {
+        std::ranges::stable_sort(*list, [](const plate_t &a, const plate_t &b) { return std::tie(b.width, a.color) < std::tie(a.width, b.color); });
+        placer.out.plates.insert(placer.out.plates.end(), list->begin(), list->end());
+      }
       return std::move(placer.out);
+    }
   }
 }
 } // namespace tessera

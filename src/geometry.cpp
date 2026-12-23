@@ -16,6 +16,7 @@
 #pragma warning(pop)
 #endif
 
+#include "shore.h"
 #include "tessera/mvt.h"
 
 // How earcut reads a point.
@@ -50,7 +51,7 @@ bool matches(const filter_t &filter, const mvt::layer_t &layer, const mvt::featu
 {
   if (!filter.kinds.empty())
   {
-    const auto kind = layer.find(feature, "kind");
+    const auto kind = layer.find(feature, filter.key);
     const auto *name = std::get_if<std::string_view>(&kind);
     if (!name || std::ranges::find(filter.kinds, *name) == filter.kinds.end())
       return false;
@@ -260,13 +261,17 @@ struct builder_t
       fills[shape].push_back(base + index);
   }
 
-  void add_line(std::size_t shape, const ring_t &line)
+  // Of a polygon that was cut to its tile already, as the sea is, what goes along the tile's side is
+  // no outline but the cut.
+  void add_line(std::size_t shape, const ring_t &line, bool outline)
   {
     double along = 0;
     for (std::size_t i = 0; i + 1 < line.size(); ++i)
     {
       const auto &a = line[i];
       const auto &b = line[i + 1];
+      if (outline && ((a.x == b.x && (a.x == 0 || a.x == tile_units)) || (a.y == b.y && (a.y == 0 || a.y == tile_units))))
+        continue;
       lines[shape].push_back({std::int16_t(a.x), std::int16_t(a.y), std::int16_t(b.x), std::int16_t(b.y), float(along)});
       along += std::hypot(b.x - a.x, b.y - a.y);
     }
@@ -274,9 +279,9 @@ struct builder_t
 };
 
 // Polygons out of rings: an outer ring starts one, and the rings that go round the other way are its
-// holes.
+// holes. One with less than `least_area` is left out.
 template <typename Function>
-void each_polygon(const std::vector<ring_t> &rings, Function &&function)
+void each_polygon(const std::vector<ring_t> &rings, float least_area, Function &&function)
 {
   std::vector<ring_t> polygon;
   bool outer_up = true;
@@ -300,6 +305,11 @@ void each_polygon(const std::vector<ring_t> &rings, Function &&function)
     {
       continue;
     }
+    if (std::abs(double(area)) < 2.0 * least_area)
+    {
+      dropped = dropped || polygon.empty();
+      continue;
+    }
     auto cut = cut_ring(ring);
     if (cut.size() < 3 || mvt::signed_area(cut) == 0)
     {
@@ -313,15 +323,69 @@ void each_polygon(const std::vector<ring_t> &rings, Function &&function)
     function(polygon);
 }
 
-std::string name_of(const mvt::layer_t &layer, const mvt::feature_t &feature, const std::string &language)
+// `text` in capitals, in the alphabets that have them and in no other: the C library's towupper
+// goes by a locale that a program may not have set.
+std::string capitals_of(std::string_view text)
 {
+  std::string out;
+  for (std::size_t i = 0; i < text.size(); ++i)
+  {
+    const auto lead = std::uint8_t(text[i]);
+    if (lead < 0x80)
+    {
+      out.push_back(lead >= 'a' && lead <= 'z' ? char(lead - 32) : char(lead));
+      continue;
+    }
+    if (lead < 0xc3 || lead > 0xd4 || i + 1 == text.size())
+    {
+      out.push_back(char(lead));
+      continue;
+    }
+    unsigned code = (lead & 0x1fu) << 6 | (std::uint8_t(text[++i]) & 0x3fu);
+    if (code == 0x259)
+      code = 0x18f;
+    else if (code == 0xff)
+      code = 0x178;
+    else if (code == 0x3ac)
+      code = 0x386;
+    else if (code >= 0x3ad && code <= 0x3af)
+      code -= 37;
+    else if (code == 0x3cc)
+      code = 0x38c;
+    else if (code == 0x3cd || code == 0x3ce)
+      code -= 63;
+    else if (code == 0x3c2)
+      code = 0x3a3;
+    else if ((code >= 0xe0 && code <= 0xfe && code != 0xf7) || (code >= 0x3b1 && code <= 0x3cb) || (code >= 0x430 && code <= 0x44f))
+      code -= 32;
+    else if (code >= 0x450 && code <= 0x45f)
+      code -= 80;
+    else if ((code >= 0x100 && code <= 0x137 && code != 0x131) || (code >= 0x14a && code <= 0x177) || (code >= 0x460 && code <= 0x481) || (code >= 0x48a && code <= 0x4bf) || (code >= 0x4d0 && code <= 0x52f))
+      code &= ~1u;
+    else if ((code >= 0x139 && code <= 0x148) || (code >= 0x179 && code <= 0x17e))
+      code -= code % 2 == 0 ? 1 : 0;
+    out.push_back(char(0xc0 | code >> 6));
+    out.push_back(char(0x80 | (code & 0x3f)));
+  }
+  return out;
+}
+
+std::string name_of(const mvt::layer_t &layer, const mvt::feature_t &feature, const label_style_t &label, const std::string &language)
+{
+  if (!label.field.empty())
+  {
+    // A road with several numbers has one on each line.
+    const auto value = layer.find(feature, label.field);
+    const auto *text = std::get_if<std::string_view>(&value);
+    return text ? std::string(text->substr(0, text->find('\n'))) : std::string();
+  }
   for (const std::string_view key : {std::string_view(language), std::string_view("name")})
   {
     if (key.empty())
       continue;
     const auto value = layer.find(feature, key);
     if (const auto *text = std::get_if<std::string_view>(&value); text && !text->empty())
-      return std::string(*text);
+      return label.capitals ? capitals_of(*text) : std::string(*text);
   }
   return {};
 }
@@ -434,16 +498,19 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
           return std::unexpected(ok.error());
         if (shape.kind == shape_kind_t::fill)
         {
-          each_polygon(*parts, [&](const std::vector<ring_t> &polygon) { out.add_polygon(i, polygon); });
+          each_polygon(*parts, shape.least_area, [&](const std::vector<ring_t> &polygon) { out.add_polygon(i, polygon); });
           continue;
         }
         for (const auto &part : *parts)
         {
           auto line = part;
-          if (feature.type == mvt::geometry_t::polygons && !line.empty())
+          const bool outline = feature.type == mvt::geometry_t::polygons && !line.empty();
+          if (outline && shape.least_area > 0 && std::abs(double(mvt::signed_area(line))) < 2.0 * shape.least_area)
+            continue;
+          if (outline)
             line.push_back(line.front());
           for (const auto &piece : cut_line(line))
-            out.add_line(i, piece);
+            out.add_line(i, piece, outline);
         }
       }
 
@@ -452,16 +519,22 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
         const auto &label = style.labels[i];
         if (label.along != (feature.type == mvt::geometry_t::lines) || !matches(label.filter, layer, feature))
           continue;
-        const auto text = name_of(layer, feature, style.language);
+        const auto text = name_of(layer, feature, label, style.language);
         if (text.empty())
           continue;
         if (auto ok = read(); !ok)
           return std::unexpected(ok.error());
-        const auto value = layer.find(feature, "population");
-        const auto *population = std::get_if<double>(&value);
+        const auto number = [&](std::string_view key)
+        {
+          const auto value = layer.find(feature, key);
+          const auto *found = std::get_if<double>(&value);
+          return found ? *found : 0.0;
+        };
+        const double population = number("population");
+        const double area = number("way_area");
         const auto add = [&](const ring_t &points)
         {
-          tile_label_t made{.style = std::uint16_t(i), .text = text, .points = {}, .population = population ? *population : 0};
+          tile_label_t made{.style = std::uint16_t(i), .text = text, .points = {}, .population = population, .area = area};
           for (const auto &p : points)
             made.points.push_back({std::int16_t(p.x), std::int16_t(p.y)});
           out.mesh.labels.push_back(std::move(made));
@@ -493,6 +566,8 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
     }
     else
     {
+      if (style.shapes[i].shore)
+        measure_shores(out.lines[i]);
       out.mesh.shapes.push_back({std::uint32_t(out.mesh.segments.size()), std::uint32_t(out.lines[i].size())});
       out.mesh.segments.insert(out.mesh.segments.end(), out.lines[i].begin(), out.lines[i].end());
     }

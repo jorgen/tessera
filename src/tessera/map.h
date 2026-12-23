@@ -19,7 +19,7 @@ namespace tessera
 {
 struct map_config_t
 {
-  style_t style = shortbread_light();
+  style_t style = fjord_light();
   int loads_most = 6;
   // Tiles that are not shown are kept until the ones there are take this much of the GPU's memory.
   std::uint64_t gpu_bytes = 256u << 20;

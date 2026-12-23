@@ -304,6 +304,8 @@ struct map_t::impl_t
         continue;
       const bool line = style->shapes[layer.shape].kind == shape_kind_t::line;
       const float width = line ? (layer.width.at(view.zoom) + 2 * layer.edge) * float(view.scale) : 0;
+      const float opacity = layer.fade > 0 ? float(std::clamp((view.zoom - layer.zoom_from) / layer.fade, 0.0, 1.0)) : 1.0f;
+      const float shift = layer.shift.at(view.zoom) * float(view.scale);
       for (const auto &[tile, constants] : drawn)
       {
         const auto &range = tile->shapes[layer.shape];
@@ -317,6 +319,11 @@ struct map_t::impl_t
                                                     .texture = {},
                                                     .constants = constants});
         std::ranges::copy(layer.color, draw.constants.color);
+        draw.constants.color[3] *= opacity;
+        draw.constants.soft = layer.soft * float(view.scale);
+        draw.constants.form = float(layer.form);
+        draw.constants.offset[0] += shift;
+        draw.constants.offset[1] += shift;
         draw.constants.width = width;
         draw.constants.dash = layer.dash * float(view.scale);
         draw.constants.gap = layer.gap * float(view.scale);
@@ -324,6 +331,33 @@ struct map_t::impl_t
     }
 
     const auto labels = place_labels(view, *style, named, *text);
+    if (!labels.plates.empty())
+    {
+      std::vector<gpu::line_segment_t> segments;
+      for (const auto &plate : labels.plates)
+        segments.push_back(plate.line);
+      auto buffer = device.create_transient(gpu::buffer_kind_t::vertex, gpu::bytes_of(segments));
+      if (!buffer)
+        return std::unexpected(buffer.error());
+      // Those that look the same follow each other, and are one draw.
+      for (std::size_t i = 0; i < segments.size(); ++i)
+      {
+        const auto &plate = labels.plates[i];
+        if (i > 0 && plate.color == labels.plates[i - 1].color && plate.width == labels.plates[i - 1].width)
+        {
+          ++draws.back().count;
+          continue;
+        }
+        auto &draw = draws.emplace_back();
+        draw.type = gpu::draw_type_t::line;
+        draw.vertices = *buffer;
+        draw.first = std::uint32_t(i);
+        draw.count = 1;
+        draw.constants.matrix[0] = draw.constants.matrix[3] = 1.0f / plate_t::units;
+        std::ranges::copy(plate.color, draw.constants.color);
+        draw.constants.width = plate.width;
+      }
+    }
     if (!labels.glyphs.empty())
     {
       if (auto sent = text->upload(device, glyphs); !sent)

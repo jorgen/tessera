@@ -3,12 +3,14 @@
 //
 //   tessera_viewer [<lat> <lon> <zoom> [milliseconds]]
 //
-// Drag to move, wheel to zoom, drag with the right button to turn. With a number of milliseconds it
+// Drag to move, wheel to zoom, drag with the right button to turn. The button that names the look goes
+// on to the next one. With a number of milliseconds it
 // closes by itself. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
 // {z}, {x} and {y} in it, TESSERA_APPLICATION what the program calls itself to that server, and
 // TESSERA_API what to draw with: vulkan, gl, d3d11, d3d12 or metal.
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include <optional>
 #include <print>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <vio/operation/sleep.h>
@@ -106,18 +109,58 @@ private:
   tessera::gpu::extent_t _size;
 };
 
-constexpr vui::color_t ink{0.15f, 0.15f, 0.18f, 1};
-constexpr vui::color_t plate{1, 1, 1, 0.82f};
 constexpr vui::color_t clear{0, 0, 0, 0};
+
+// What lies on the map is in the map's own colours: paper on a light one, slate on a dark one.
+struct plate_colors_t
+{
+  vui::color_t plate, hovered, edge, ink;
+};
+
+plate_colors_t plate_colors(bool dark)
+{
+  if (dark)
+    return {{0.15f, 0.17f, 0.20f, 1}, {0.22f, 0.25f, 0.29f, 1}, {0.32f, 0.36f, 0.42f, 1}, {0.85f, 0.88f, 0.91f, 1}};
+  return {{0.99f, 0.98f, 0.96f, 1}, {1, 1, 1, 1}, {0.80f, 0.77f, 0.72f, 1}, {0.17f, 0.21f, 0.26f, 1}};
+}
+
+// A button on the map.
+struct knob_t
+{
+  struct props_t
+  {
+    std::string label;
+    float size = 13;
+    bool dark = false;
+    friend bool operator==(const props_t &, const props_t &) = default;
+  };
+  props_t props;
+  vui::input_source_t press{vui::focusable};
+
+  [[nodiscard]] vui::node_t view() const
+  {
+    const auto colors = plate_colors(props.dark);
+    return vui::box_t{.size = {34, 34},
+                      .color = press.hovered() ? colors.hovered : colors.plate,
+                      .radius = 8,
+                      .border_width = press.focus_visible() ? 2.0f : 1.0f,
+                      .border_color = press.focus_visible() ? colors.ink : colors.edge,
+                      .shadow = {.x = 0, .y = 1, .blur = 4, .color = {0, 0, 0, 0.18f}},
+                      .events = press,
+                      .padding = {10, 0},
+                      .children = {vui::text_t{.text = props.label, .size = props.size, .color = colors.ink, .tight = true}}};
+  }
+};
 
 struct viewer_t
 {
   painter_t *painter = nullptr;
   tessera::view_t camera;
-  bool dark = false;
+  // Which of tessera::styles().
+  std::size_t look = 0;
 
   vui::input_source_t area;
-  vui::button_t closer, further, north, theme;
+  knob_t closer, further, north, theme;
 
   vui::scope_t *scope = nullptr;
   // Where a zoom is going, and the pixel it leaves in place.
@@ -139,7 +182,10 @@ struct viewer_t
       status += std::format("  loading {}", frame.missing);
     if (!painter->error.empty())
       status = painter->error;
-    const auto note = [](std::string text) { return vui::box_t{.color = plate, .radius = 4, .padding = {7, 3}, .children = {vui::text_t{.text = std::move(text), .size = 12, .color = ink}}}; };
+    const auto look_name = tessera::styles()[look].name;
+    const bool dark = look_name.ends_with("dark");
+    const auto note = [colors = plate_colors(dark)](std::string text)
+    { return vui::box_t{.color = colors.plate, .radius = 6, .padding = {8, 3}, .children = {vui::text_t{.text = std::move(text), .size = 12, .color = colors.ink}}}; };
     const vui::extent_t all{room.width, room.height};
     // A box that clips has the size it is given, not that of the picture that follows it.
     return vui::box_t{.size = {1, 1},
@@ -156,15 +202,24 @@ struct viewer_t
                                   .children = {vui::column_t{.gap = 6,
                                                              .children =
                                                                {
-                                                                 vui::mount(closer, {.label = "+"}),
-                                                                 vui::mount(further, {.label = "\u2212"}),
-                                                                 vui::mount(north, {.label = "North"}),
-                                                                 vui::mount(theme, {.label = dark ? "Light" : "Dark"}),
+                                                                 vui::mount(closer, {.label = "+", .size = 18, .dark = dark}),
+                                                                 vui::mount(further, {.label = "\u2212", .size = 18, .dark = dark}),
+                                                                 vui::mount(north, {.label = "N", .dark = dark}),
+                                                                 vui::mount(theme, {.label = title_of(look_name), .dark = dark}),
                                                                }}}},
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::start, .align_y = vui::align_t::end, .children = {note(std::move(status))}},
                         // The licence of the data asks for this to be shown.
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::end, .align_y = vui::align_t::end, .children = {note("\u00a9 OpenStreetMap contributors")}},
                       }};
+  }
+
+  // "fjord-light" as "Fjord light".
+  static std::string title_of(std::string_view name)
+  {
+    std::string out(name);
+    std::ranges::replace(out, '-', ' ');
+    out.front() = char(std::toupper(static_cast<unsigned char>(out.front())));
+    return out;
   }
 
   // The camera as it is drawn: in the pixels of the box.
@@ -304,8 +359,8 @@ struct viewer_t
         }
         else
         {
-          dark = !dark;
-          painter->map().set_style(dark ? tessera::shortbread_dark() : tessera::shortbread_light());
+          look = (look + 1) % tessera::styles().size();
+          painter->map().set_style(tessera::styles()[look].make());
         }
       }
     }

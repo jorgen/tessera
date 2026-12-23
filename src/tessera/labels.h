@@ -19,9 +19,20 @@ struct label_tile_t
   stand_in_t place;
 };
 
+// A road's shield or a town's dot, under the names: a line with round ends, in parts of a pixel of
+// the picture so that it moves as evenly as the text on it.
+struct plate_t
+{
+  static constexpr float units = 4;
+  gpu::line_segment_t line;
+  float width = 0; // pixels
+  color_t color{};
+};
+
 struct placed_labels_t
 {
   std::vector<gpu::glyph_t> glyphs;
+  std::vector<plate_t> plates; // in the order to draw them, those alike together
   std::size_t labels = 0;
 };
 

@@ -23,7 +23,7 @@ struct Constants
     float gap;
     float spread;
     float soft;
-    float unused;
+    float form;        // gpu.h says what each is
     float2 atlas;
 };
 [[vk::push_constant]] ConstantBuffer<Constants> constants;
@@ -120,13 +120,21 @@ Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float
     const float len = length(b - a);
     const float2 forward = len > 1e-4 ? (b - a) / len : float2(1.0, 0.0);
     const float2 side = float2(-forward.y, forward.x);
-    // A line thinner than a pixel is drawn a pixel wide and fainter.
-    const float half_width = max(constants.width, 1.0) * 0.5;
-    const float reach = half_width + 1.0 + constants.soft;
-    const float2 at = float2(lerp(-reach, len + reach, corner.x), lerp(-reach, reach, corner.y));
-
     // The matrix turns and scales evenly, so a pixel is the same number of units every way.
     const float scale = length(constants.transform.xy);
+    // A line thinner than a pixel is drawn a pixel wide and fainter.
+    float half_width = max(constants.width, 1.0) * 0.5;
+    float2 round_ends = float2(1.0, 1.0);
+    if (constants.form > 1.5)
+    {
+        const float ends_of = floor(along / 512.0);
+        half_width = min(half_width, (along - ends_of * 512.0) * scale);
+        round_ends = float2(ends_of == 1.0 || ends_of == 3.0 ? 1.0 : 0.0, ends_of >= 2.0 ? 1.0 : 0.0);
+    }
+    const float reach = half_width + 1.0 + constants.soft;
+    const float2 past = lerp(float2(0.5, 0.5), float2(reach, reach), round_ends);
+    const float2 at = float2(lerp(-past.x, len + past.y, corner.x), lerp(-reach, reach, corner.y));
+
     const float2 moved = (forward * at.x + side * at.y);
     const float2 back = float2(dot(moved, constants.transform.xy), dot(moved, constants.transform.zw)) / (scale * scale);
 
@@ -144,10 +152,21 @@ Line line_vertex([[vk::location(0)]] int4 ends : ENDS, [[vk::location(1)]] float
 float4 line_fragment(Line v) : SV_Target
 {
     keep_inside(v.inside);
-    const float past = max(max(-v.at.x, v.at.x - v.size.x), 0.0);
+    const float beyond = max(-v.at.x, v.at.x - v.size.x);
+    const float past = max(beyond, 0.0);
     const float distance = length(float2(past, v.at.y));
     // Sharp to a pixel, or fading out over `soft` more on each side of the edge.
     float coverage = saturate((v.size.y + 0.5 + constants.soft - distance) / (1.0 + 2.0 * constants.soft));
+    // See-through segments that overlap where they meet would leave a dot there, so these end square,
+    // each with its half of the pixel in the middle.
+    if (v.color.a < 0.99)
+        coverage *= saturate(0.5 - beyond);
+    if (constants.form > 0.5)
+    {
+        // Of a road's round end only what is within some 30 degrees of straight across is kept, which
+        // fills the outside of a bend. A shore says itself which of its ends are round.
+        coverage *= constants.form > 1.5 ? saturate(v.at.y + 0.5) : saturate(abs(v.at.y) * 0.6 + 1.0 - past);
+    }
     if (constants.dash > 0.0)
     {
         const float period = constants.dash + constants.gap;
