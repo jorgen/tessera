@@ -14,6 +14,7 @@
 
 #include <vio/run.h>
 
+#include "convert/copy.h"
 #include "convert/coverage.h"
 #include "convert/geotiff.h"
 #include "convert/heights.h"
@@ -342,6 +343,44 @@ TEST_CASE("heights: a country's go into the world's, and nothing shows where the
           CHECK((height == -1 || height == 100));
         }
       }
+
+      // The same as objects.
+      copy_config_t copy{.from = folder / "out.pmtiles", .to = (folder / "objects").string()};
+      const auto copied = co_await copy_to_objects(loop, copy);
+      REQUIRE_MESSAGE(copied, copied.error());
+      CHECK(copied->objects == made->contents + 2); // a leaf, and the manifest
+      CHECK_FALSE(co_await copy_to_objects(loop, copy)); // there are some now
+      const auto objects = co_await open_archive(loop, copy.to);
+      REQUIRE_MESSAGE(objects, objects.error());
+      CHECK((*objects)->credit() == "© Somebody");
+      std::uint64_t same = 0;
+      const auto middle = to_world(from_utm({210000, 6690000}, 33));
+      for (int z = 5; z <= zoom; ++z)
+      {
+        const int x = int(middle.x * std::exp2(z));
+        const int y = int(middle.y * std::exp2(z));
+        for (int i = 0; i < 225; ++i)
+        {
+          const tile_id_t tile{std::uint8_t(z), std::uint32_t(x + i % 15 - 7), std::uint32_t(y + i / 15 - 7)};
+          const auto one = co_await (*archive)->fetch(tile, nullptr);
+          const auto other = co_await (*objects)->fetch(tile, nullptr);
+          REQUIRE(one);
+          REQUIRE(other);
+          CHECK(*one == *other);
+          same += !one->empty();
+        }
+      }
+      CHECK(same == made->tiles);
+      // One that was stopped has no manifest, and lacks some.
+      std::filesystem::remove(folder / "objects" / "manifest");
+      std::filesystem::remove(folder / "objects" / "data" / "00000003");
+      CHECK_FALSE(co_await open_archive(loop, copy.to));
+      copy.resume = true;
+      const auto again = co_await copy_to_objects(loop, copy);
+      REQUIRE_MESSAGE(again, again.error());
+      CHECK(again->left_out == made->contents - 1);
+      CHECK(again->objects == 3);
+      CHECK(co_await open_archive(loop, copy.to));
     });
   std::filesystem::remove_all(folder);
 }

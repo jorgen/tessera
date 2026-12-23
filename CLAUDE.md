@@ -57,6 +57,9 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   tiles go then differs from place to place, so `terrain_t` asks `zoom_most_at` first, and takes all of one
   tile of ground from one zoom. The archive has to have mixed the world's in where it ends: the two only
   meet without an edge because its outermost tiles are the world's at their sides.
+- An archive has two layouts with one index (`src/pmtiles.h`): a PMTiles file on a disk, read in parts, and in
+  an object store a `manifest`, `index/` and `data/`, an object for each tile, read whole, as dewfall does.
+  Only the manifest may ever change; it is written last.
 - `src/convert` makes such files (`tools/heights.cpp`), in a library of its own that no map needs. It needs
   some 3 GB with 6 jobs. Windows' headers define `near` and `far`.
 - `relief_store_t::heights()` is of the last frame's tiles only. `map.cpp` adds the middle of the view

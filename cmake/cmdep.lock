@@ -59,12 +59,12 @@ CmDepLocked(libdeflate
     REQUESTED_BY [==[.=1.27]==])
 
 CmDepLocked(vio
-    VERSION [==[970715c]==]
+    VERSION [==[fbb4568]==]
     GIT [==[https://github.com/jorgen/vio.git]==]
-    COMMIT 970715c3ddaf770fd16daae3904034eea880992f
-    HASH SHA256=18eede357bfb16d10b81915424d18dd07ec55b768386ff0daa881c1bc936257c
+    COMMIT fbb45685cd3d0c3118e9febadb230d8bf72fe5d4
+    HASH SHA256=c9068d1ace4e91ac4097bf9acaf1e33e240239e8429d1c0662ef041214bbc95d
     DECLARED_BY .
-    REQUESTED_BY [==[.=970715c]==] [==[dewfall=47b2785]==] [==[vui=970715c]==])
+    REQUESTED_BY [==[.=fbb4568]==] [==[dewfall=47b2785]==] [==[vui=970715c]==])
 
 CmDepLocked(vui
     VERSION [==[2577ac1]==]

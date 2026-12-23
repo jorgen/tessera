@@ -11,7 +11,13 @@ namespace tessera::pmtiles
 {
 namespace
 {
-constexpr std::string_view magic = "PMTiles\x03";
+constexpr std::string_view file_magic = "PMTiles\x03";
+constexpr std::string_view objects_magic = "Tessera\x01";
+
+std::string_view magic_of(layout_t layout)
+{
+  return layout == layout_t::file ? file_magic : objects_magic;
+}
 
 void put(std::vector<std::byte> &out, std::uint64_t value)
 {
@@ -147,8 +153,19 @@ const entry_t *find(std::span<const entry_t> entries, std::uint64_t number) noex
   return entry.run == 0 || number - entry.first < entry.run ? &entry : nullptr;
 }
 
-std::vector<std::byte> write_header(const header_t &header)
+std::string leaf_name(std::uint64_t number)
 {
+  return std::format("index/{:08x}", number);
+}
+
+std::string tile_name(std::uint64_t number)
+{
+  return std::format("data/{:08x}", number);
+}
+
+std::vector<std::byte> write_header(const header_t &header, layout_t layout)
+{
+  const auto magic = magic_of(layout);
   std::vector<std::byte> out(header_bytes);
   std::memcpy(out.data(), magic.data(), magic.size());
   std::size_t at = 8;
@@ -177,10 +194,11 @@ std::vector<std::byte> write_header(const header_t &header)
   return out;
 }
 
-std::expected<header_t, std::string> read_header(std::span<const std::byte> bytes)
+std::expected<header_t, std::string> read_header(std::span<const std::byte> bytes, layout_t layout)
 {
+  const auto magic = magic_of(layout);
   if (bytes.size() < header_bytes || std::memcmp(bytes.data(), magic.data(), magic.size()) != 0)
-    return std::unexpected("not a PMTiles file of version 3");
+    return std::unexpected(layout == layout_t::file ? "not a PMTiles file of version 3" : "not a manifest of tiles");
   if (bytes[97] != std::byte(1) || bytes[98] != std::byte(1))
     return std::unexpected("a PMTiles file that is packed, which is not read here");
   header_t out;

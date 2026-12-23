@@ -45,10 +45,16 @@ It reads GeoTIFFs of 32-bit floating point in a UTM zone, or a zip of them as it
 is all of Norway at 10 metres, from [høydedata.no](https://hoydedata.no). Towards the end of what there is
 the heights go over into the world's, so no edge shows. `--within` does a part of it, to try.
 
-`TESSERA_HEIGHTS` is a file, an `https://` address, or
-`s3://bucket/name?region=eu-north-1;anonymous=true`. Only the parts that are looked at are read, so any host
-will do that gives parts of files. A page has the address built in: `-DTESSERA_WEB_HEIGHTS=<address>`. On
-another host than the page's, that one has to allow it (CORS), with the header `Range`.
+For the web, put the tiles where objects are kept, each as one of its own, with a manifest and an index:
+
+```bash
+./build/tessera_heights copy norway.pmtiles "s3://bucket/norway?region=eu-north-1"
+TESSERA_HEIGHTS=https://bucket.s3.eu-north-1.amazonaws.com/norway ./build/tessera_viewer
+```
+
+`--resume` goes on with a copy that was stopped. What was put there never changes, so browsers may keep it;
+newer heights go to another name. A page has the address built in: `-DTESSERA_WEB_HEIGHTS=<address>`. The
+store has to allow the page's address (CORS). `TESSERA_HEIGHTS` may be `s3://` too, to read what is not public.
 
 ### Buildings and trees
 

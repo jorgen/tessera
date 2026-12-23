@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build
           source ./emsdk/emsdk_env.sh
-          emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+          emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DTESSERA_WEB_HEIGHTS=https://limilind-public.s3.eu-north-1.amazonaws.com/tessera/norway-dtm10-20261219
           cmake --build build-web
           ls -la build-web/site
 

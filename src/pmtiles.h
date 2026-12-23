@@ -17,6 +17,8 @@ namespace tessera::pmtiles
 constexpr std::size_t header_bytes = 127;
 // The header and the first directory are within so much of the file's start.
 constexpr std::size_t start_bytes = 16384;
+// As many tiles as are written to one leaf.
+constexpr std::size_t leaf_entries = 4096;
 
 [[nodiscard]] std::uint64_t number_of(tile_id_t tile) noexcept;
 
@@ -56,7 +58,20 @@ struct header_t
   lat_lon_t low; // the south-west corner of what there is
   lat_lon_t high;
 };
-[[nodiscard]] std::vector<std::byte> write_header(const header_t &header);
+
+// Object stores want it otherwise: each thing an object of its own, that is read whole and never changes.
+// The first of them, `manifest`, is a header, the first directory and the metadata, as in a file; and then
+// what else is an offset is an object's number. dewfall lays its points out like this too.
+constexpr const char *manifest_name = "manifest";
+[[nodiscard]] std::string leaf_name(std::uint64_t number);
+[[nodiscard]] std::string tile_name(std::uint64_t number);
+
+enum class layout_t
+{
+  file,
+  objects,
+};
+[[nodiscard]] std::vector<std::byte> write_header(const header_t &header, layout_t layout = layout_t::file);
 // Only files that have nothing packed but what a tile's own format packs.
-[[nodiscard]] std::expected<header_t, std::string> read_header(std::span<const std::byte> bytes);
+[[nodiscard]] std::expected<header_t, std::string> read_header(std::span<const std::byte> bytes, layout_t layout = layout_t::file);
 } // namespace tessera::pmtiles

@@ -49,7 +49,8 @@ private:
 struct place_t
 {
   std::unique_ptr<store_t> store;
-  std::string name;
+  std::string name; // of the file; with a folder of objects it has none
+  pmtiles::layout_t layout = pmtiles::layout_t::file;
 };
 
 std::expected<place_t, std::string> place_of(vio::event_loop_t &loop, std::string address)
@@ -68,9 +69,20 @@ std::expected<place_t, std::string> place_of(vio::event_loop_t &loop, std::strin
   if (!address.contains("://"))
     std::ranges::replace(address, '\\', '/');
 #endif
-  const auto slash = address.rfind('/');
-  std::string folder = slash == std::string::npos ? "." : address.substr(0, slash);
-  place_t out{.store = nullptr, .name = address.substr(slash == std::string::npos ? 0 : slash + 1)};
+  place_t out;
+  std::string folder = address;
+  if (address.ends_with(".pmtiles"))
+  {
+    const auto slash = address.rfind('/');
+    folder = slash == std::string::npos ? "." : address.substr(0, slash);
+    out.name = address.substr(slash == std::string::npos ? 0 : slash + 1);
+  }
+  else
+  {
+    out.layout = pmtiles::layout_t::objects;
+    while (folder.ends_with('/'))
+      folder.pop_back();
+  }
 #if defined(__EMSCRIPTEN__)
   const bool web = !cloud; // there are no files, and an address may go from the page's own
 #else
@@ -101,6 +113,19 @@ vio::task_t<bytes_t> read(store_t &store, std::string name, pmtiles::part_t part
     co_return std::unexpected(got.error());
   if (all && *got != part.size)
     co_return std::unexpected(vio::error_t{.code = -1, .msg = "a file of tiles that ends too soon"});
+  out.resize(*got);
+  co_return out;
+}
+
+// An object of that size.
+vio::task_t<bytes_t> read_whole(store_t &store, std::string name, std::size_t size, bool all = true)
+{
+  std::vector<std::byte> out(size);
+  const auto got = co_await store.read_object_all(std::move(name), reinterpret_cast<std::uint8_t *>(out.data()), out.size());
+  if (!got)
+    co_return std::unexpected(got.error());
+  if (all && *got != size)
+    co_return std::unexpected(vio::error_t{.code = -1, .msg = "an object of tiles that is not as large as it was"});
   out.resize(*got);
   co_return out;
 }
@@ -165,6 +190,8 @@ public:
       co_return std::vector<std::byte>{};
     if (cancel && cancel->is_cancelled())
       co_return std::unexpected(vio::error_t{.code = -1, .msg = "no longer wanted"});
+    if (_place.layout == pmtiles::layout_t::objects)
+      co_return co_await read_whole(*_place.store, pmtiles::tile_name(found->offset), found->size);
     co_return co_await read(*_place.store, _place.name, {_header.tiles.offset + found->offset, found->size});
   }
 
@@ -227,7 +254,11 @@ private:
       co_return leaf;
     }
     const auto leaf = found = std::make_shared<leaf_t>();
-    auto bytes = co_await read(*_place.store, _place.name, {_header.leaves.offset + part.offset, part.size});
+    bytes_t bytes;
+    if (_place.layout == pmtiles::layout_t::objects)
+      bytes = co_await read_whole(*_place.store, pmtiles::leaf_name(part.offset), part.size);
+    else
+      bytes = co_await read(*_place.store, _place.name, {_header.leaves.offset + part.offset, part.size});
     if (!bytes)
     {
       leaf->why = bytes.error().msg;
@@ -263,10 +294,14 @@ vio::task_t<std::expected<std::unique_ptr<archive_t>, std::string>> open_archive
   auto place = place_of(loop, address);
   if (!place)
     co_return std::unexpected(std::format("{}: {}", address, place.error()));
-  const auto start = co_await read(*place->store, place->name, {0, pmtiles::start_bytes}, false);
+  bytes_t start;
+  if (place->layout == pmtiles::layout_t::objects)
+    start = co_await read_whole(*place->store, pmtiles::manifest_name, pmtiles::start_bytes, false);
+  else
+    start = co_await read(*place->store, place->name, {0, pmtiles::start_bytes}, false);
   if (!start)
     co_return std::unexpected(std::format("{}: {}", address, start.error().msg));
-  const auto header = pmtiles::read_header(*start);
+  const auto header = pmtiles::read_header(*start, place->layout);
   if (!header)
     co_return std::unexpected(std::format("{}: {}", address, header.error()));
   if (header->root.offset + header->root.size > start->size())
@@ -282,7 +317,7 @@ vio::task_t<std::expected<std::unique_ptr<archive_t>, std::string>> open_archive
     bytes_t text;
     if (part.offset < start->size() && part.size <= start->size() - part.offset)
       text = std::vector(start->begin() + std::ptrdiff_t(part.offset), start->begin() + std::ptrdiff_t(part.offset + part.size));
-    else
+    else if (place->layout == pmtiles::layout_t::file)
       text = co_await read(*place->store, place->name, part);
     if (text)
       credit = credit_in({reinterpret_cast<const char *>(text->data()), text->size()});

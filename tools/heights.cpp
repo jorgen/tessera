@@ -12,6 +12,7 @@
 
 #include <vio/run.h>
 
+#include <convert/copy.h>
 #include <convert/heights.h>
 
 namespace
@@ -28,6 +29,12 @@ floating point, in metres of a UTM zone. Where they end they go over into the wo
   --parts <n>              heights are rounded to 1/n of a metre, and more so further out:
                            1, 2, 4 ... 256 (8)
   --jobs <n>               how many things at once; each takes up to half a gigabyte
+
+tessera_heights copy [--resume] <file.pmtiles> <folder or s3://bucket/name?region=...>
+
+Puts those tiles where objects are kept, each as one of its own: that is what TESSERA_HEIGHTS
+is best given there. It signs in to S3 as the aws tool does. --resume goes on with a copy that
+was stopped.
 )";
 
 bool number(std::string_view text, auto &to)
@@ -36,8 +43,44 @@ bool number(std::string_view text, auto &to)
   return got.ec == std::errc() && got.ptr == text.data() + text.size();
 }
 
+std::function<void(const std::string &)> teller()
+{
+  return [start = std::chrono::steady_clock::now()](const std::string &what)
+  {
+    std::println("{:5.0f} s  {}", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), what);
+    std::fflush(stdout);
+  };
+}
+
+int copy(std::vector<std::string> words)
+{
+  tessera::convert::copy_config_t config{.say = teller()};
+  config.resume = std::erase(words, "--resume") > 0;
+  if (words.size() != 2 || words[0].starts_with("--"))
+  {
+    std::print(stderr, "{}", usage);
+    return 2;
+  }
+  config.from = words[0];
+  config.to = words[1];
+  return vio::run(
+    [&](vio::event_loop_t &loop) -> vio::task_t<int>
+    {
+      const auto done = co_await tessera::convert::copy_to_objects(loop, config);
+      if (!done)
+      {
+        std::println(stderr, "{}", done.error());
+        co_return 1;
+      }
+      config.say(std::format("done: {} objects, {:.2f} GB; {} were there", done->objects, double(done->bytes) / 1e9, done->left_out));
+      co_return 0;
+    });
+}
+
 int run(int argc, char **argv)
 {
+  if (argc > 1 && std::string_view(argv[1]) == "copy")
+    return copy({argv + 2, argv + argc});
   tessera::convert::heights_config_t config;
   config.jobs = std::clamp(int(std::thread::hardware_concurrency()) / 2, 1, 8);
   std::vector<std::string> names;
@@ -103,12 +146,7 @@ int run(int argc, char **argv)
     }
     std::ranges::copy_if(*files, std::back_inserter(config.files), [](const auto &file) { return file.name.ends_with(".tif") || file.name.ends_with(".tiff"); });
   }
-  const auto start = std::chrono::steady_clock::now();
-  config.say = [start](const std::string &what)
-  {
-    std::println("{:5.0f} s  {}", std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), what);
-    std::fflush(stdout);
-  };
+  config.say = teller();
   return vio::run(
     [&](vio::event_loop_t &loop) -> vio::task_t<int>
     {

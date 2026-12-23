@@ -2,10 +2,10 @@
 # instead of a pin: -DCMDEP_SOURCE_DIR_VIO=<dir>, -DCMDEP_SOURCE_DIR_VUI=<dir>.
 
 # The event loop, coroutines, HTTPS and thread pool. The pin vui uses.
-CmDepFetchGit(vio 970715c
+CmDepFetchGit(vio fbb4568
     https://github.com/jorgen/vio.git
-    970715c3ddaf770fd16daae3904034eea880992f
-    SHA256=18eede357bfb16d10b81915424d18dd07ec55b768386ff0daa881c1bc936257c)
+    fbb45685cd3d0c3118e9febadb230d8bf72fe5d4
+    SHA256=c9068d1ace4e91ac4097bf9acaf1e33e240239e8429d1c0662ef041214bbc95d)
 
 # Declarations only: the loader is opened at run time, so no Vulkan SDK is needed.
 CmDepFetchPackage(vulkan_headers 1.4.350.1

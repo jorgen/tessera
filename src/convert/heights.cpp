@@ -22,6 +22,7 @@
 #include <vio/thread_pool.h>
 
 #include "convert/coverage.h"
+#include "convert/each.h"
 #include "convert/geotiff.h"
 #include "convert/terrain_png.h"
 #include "pmtiles.h"
@@ -37,7 +38,6 @@ constexpr std::size_t pixels = side * side;
 // Tiles are made in squares of so many zooms, each a task of its own.
 constexpr int square_zooms = 4;
 constexpr int downloads_most = 16;
-constexpr std::size_t leaf_entries = 4096;
 
 // The heights of a tile before the world's are mixed in, and how much they count: all of it everywhere if
 // `weights` is empty.
@@ -48,7 +48,8 @@ struct layer_t
 };
 using layers_t = std::vector<std::pair<tile_id_t, layer_t>>;
 
-// `work` for 0 to count - 1, so many of them at once.
+} // namespace
+
 vio::task_t<void> each(int at_once, std::size_t count, std::function<vio::task_t<void>(std::size_t)> work)
 {
   struct state_t
@@ -89,6 +90,8 @@ vio::task_t<void> each(int at_once, std::size_t count, std::function<vio::task_t
   co_await done_t{*state};
 }
 
+namespace
+{
 template <typename T>
 vio::task_t<std::expected<T, std::string>> on_pool(vio::event_loop_t &loop, vio::thread_pool_t &pool, std::function<std::expected<T, std::string>()> make)
 {
@@ -740,9 +743,9 @@ private:
     if (root.size() + text.size() > room)
     {
       std::vector<pmtiles::entry_t> leaves;
-      for (std::size_t i = 0; i < entries.size(); i += leaf_entries)
+      for (std::size_t i = 0; i < entries.size(); i += pmtiles::leaf_entries)
       {
-        const auto leaf = pmtiles::write_directory(std::span(entries).subspan(i, std::min(leaf_entries, entries.size() - i)));
+        const auto leaf = pmtiles::write_directory(std::span(entries).subspan(i, std::min(pmtiles::leaf_entries, entries.size() - i)));
         leaves.push_back({.first = entries[i].first, .offset = header.leaves.size, .size = std::uint32_t(leaf.size()), .run = 0});
         header.leaves.size += leaf.size();
         write(leaf);

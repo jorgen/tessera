@@ -11,8 +11,8 @@
 
 namespace tessera
 {
-// All the tiles of a map in one PMTiles file, read a piece at a time: so any place that keeps files and
-// gives parts of them will do. tessera_heights makes such files of heights.
+// All the tiles of a map in one place, with an index of which there are. On a disk that is one PMTiles file;
+// where objects are kept it is one for each tile, which is what those are good at. tessera_heights makes both.
 class archive_t : public tile_source_t
 {
 public:
@@ -20,7 +20,8 @@ public:
   [[nodiscard]] virtual const std::string &credit() const noexcept = 0;
 };
 
-// `address` is a file's path; https://...; or s3://bucket/name with a connection string of vio's after it, such
-// as "s3://bucket/name?region=eu-north-1;anonymous=true". The loop outlives it.
+// `address` is a path; https://...; or s3://bucket/name with a connection string of vio's after it, such as
+// "s3://bucket/name?region=eu-north-1;anonymous=true". One that ends with .pmtiles is a file, of which parts are
+// read; any other is a folder of objects, which are read whole. The loop outlives it.
 [[nodiscard]] vio::task_t<std::expected<std::unique_ptr<archive_t>, std::string>> open_archive(vio::event_loop_t &loop, std::string address);
 } // namespace tessera
