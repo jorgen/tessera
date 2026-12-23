@@ -84,7 +84,7 @@ private:
   http_source_config_t _config;
 };
 #else
-std::string default_cache_directory()
+std::string default_cache_directory(const char *name)
 {
   const auto variable = [](const char *name) -> std::string
   {
@@ -101,7 +101,7 @@ std::string default_cache_directory()
   const std::string xdg = variable("XDG_CACHE_HOME");
   const std::string base = !xdg.empty() ? xdg : home.empty() ? "" : home + "/.cache";
 #endif
-  return ((base.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(base)) / "tessera" / "tiles").string();
+  return ((base.empty() ? std::filesystem::temp_directory_path() : std::filesystem::path(base)) / "tessera" / name).string();
 }
 
 class http_source_t final : public tile_source_t
@@ -110,7 +110,7 @@ public:
   http_source_t(vio::event_loop_t &loop, http_source_config_t config)
     : _loop(loop)
     , _config(std::move(config))
-    , _cache({.directory = _config.cache_directory.empty() ? default_cache_directory() : _config.cache_directory, .max_bytes = _config.cache_bytes})
+    , _cache({.directory = _config.cache_directory.empty() ? default_cache_directory("tiles") : _config.cache_directory, .max_bytes = _config.cache_bytes})
   {
   }
 
@@ -176,6 +176,15 @@ private:
 };
 #endif
 } // namespace
+
+http_source_config_t terrain_tiles()
+{
+  http_source_config_t out{.url = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png", .zoom_most = 15};
+#if !defined(__EMSCRIPTEN__)
+  out.cache_directory = default_cache_directory("terrain");
+#endif
+  return out;
+}
 
 std::unique_ptr<tile_source_t> make_http_source(vio::event_loop_t &loop, http_source_config_t config)
 {

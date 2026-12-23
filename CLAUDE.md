@@ -50,9 +50,14 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   equal depths passing the test.
 - Heights are metres; a pixel is `view_t::metre_pixels()` of them. `view_t::ground` is the program's
   to set, from `map_t::height`: the camera goes round a place that high.
+- The world's heights (`map_config_t::terrain`) are any `tile_source_t` of "terrarium" PNGs, read by
+  `src/terrain.cpp`; FreeType's zlib unpacks them. A tile of ground takes them from the picture two zooms
+  further out. With no survey in it a tile needs no parent, so those load in any order.
+- `relief_store_t::heights()` is of the last frame's tiles only. `map.cpp` adds the middle of the view
+  (`heights_in`): without that, mountains above the camera could be all that is known, and nothing is seen.
 - `survey_t` is all the core knows of a point cloud. Dewfall is in `src/dewfall` alone, behind
   `TESSERA_DEWFALL`, for its licence. `TESSERA_BUILD_TESTS` tests the core with a survey of its own.
-- A tile of ground is made from its parent's, so they load from the coarsest down. From the map's
+- A survey's tile of ground is made from its parent's, so they load from the coarsest down. From the map's
   deepest zoom on it also waits for the outlines of the houses, to know a roof from a tree: most scans
   tell only the ground apart.
 - dewfall 3c0b3da gives nothing for a branch of its tree with no coarser copy, and no error. So

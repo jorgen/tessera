@@ -42,5 +42,10 @@ struct http_source_config_t
   std::uint64_t cache_bytes = 512u << 20;
 };
 
+// The heights of the ground everywhere, for map_config_t::terrain: the "Terrain Tiles" of the Registry of
+// Open Data on AWS, PNGs whose colours are heights. They are put together from the open data of many, who
+// are to be credited (README.md has the list). They have ground only: no buildings and no trees.
+[[nodiscard]] http_source_config_t terrain_tiles();
+
 [[nodiscard]] std::unique_ptr<tile_source_t> make_http_source(vio::event_loop_t &loop, http_source_config_t config = {});
 } // namespace tessera

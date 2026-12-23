@@ -21,10 +21,23 @@ lean back; the button `3D` does that too.
 
 ## Heights
 
+![The mountains round Geiranger](docs/hills.png)
+
+The whole world has its hills, from [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/): pictures
+whose colours are heights, some 10 to 30 metres from one to the next, and coarser in places. They are of
+the ground alone. What is below the sea is drawn at 0, and so is the little land that is, such as round
+the Dead Sea. `TESSERA_TERRAIN` takes another URL of such pictures, or `none` for a level world.
+
+They are put together from the data of many, who are to be credited: `web/credits.html` names them, and
+is what the page links to.
+
+### Buildings and trees
+
 ![Oslo with its hills, buildings and trees](docs/heights.png)
 
-With a point cloud, such as a laser scan from the air, the map gets hills, the buildings of the map
-are raised to the height of the points in them, and trees are the points themselves.
+Where there is a point cloud, such as a laser scan from the air, that goes before the world's heights
+and over into them at its end. The buildings of the map are raised to the height of the points in them,
+and trees are the points themselves.
 [dewfall](https://github.com/jorgen/dewfall) stores the points and is left out unless it is asked for:
 it is under the AGPL, and so is a program that links it, while tessera itself is not.
 
@@ -37,7 +50,7 @@ TESSERA_DEW=scan.dew TESSERA_UTM=32 ./build/tessera_viewer 59.9115 10.7450 15
 The points are to be in metres of a UTM zone north of the equator, `TESSERA_UTM`, and classified: at
 the least, what is ground. `TESSERA_DEW_CREDIT` is whom the viewer thanks for them. The last button
 goes from buildings to the bare points, the hills alone and a level map. Heights from anywhere else
-are a class of your own under `survey_t`. There are none in a browser yet, only the leaning.
+are a class of your own under `survey_t`. A browser has the world's hills, and no point clouds yet.
 
 ## In a browser
 
@@ -52,7 +65,7 @@ python -m http.server -d build-web/site
 
 `build-web/site` is the whole of it: plain files that any web host can serve, with no headers of
 its own to set. On a phone one finger moves the map and two zoom and turn it. The address keeps the
-place: `#zoom/latitude/longitude`, and the degrees it is turned after that.
+place: `#zoom/latitude/longitude`, and after that the degrees it is turned and those it leans back.
 
 `.github/workflows/pages.yml` publishes it on GitHub Pages, once Settings > Pages has "GitHub Actions"
 as its source. For a domain of your own, add a DNS `CNAME` record from the name to

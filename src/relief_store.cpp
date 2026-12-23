@@ -1,11 +1,13 @@
 #include "relief_store.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <optional>
 #include <utility>
 
+#include <vio/operation/sleep.h>
 #include <vio/operation/work.h>
 
 namespace tessera
@@ -13,6 +15,8 @@ namespace tessera
 namespace
 {
 constexpr int loads_most = 4;
+// Those with no survey in them are little work, and sixteen of them wait for the same picture.
+constexpr int fetches_most = 24;
 constexpr std::uint64_t bytes_most = 512u << 20;
 // About as many points as a tile has pixels when it is drawn, if a point is some pixels large.
 constexpr std::size_t ground_samples = 60'000;
@@ -28,7 +32,7 @@ vio::task_t<std::shared_ptr<T>> on_pool(vio::event_loop_t &loop, vio::thread_poo
 }
 } // namespace
 
-relief_store_t::relief_store_t(vio::event_loop_t &loop, gpu::device_t &device, survey_t &survey, vio::thread_pool_t &pool, jobs_t &jobs, vio::cancellation_t &cancel, std::function<void()> changed)
+relief_store_t::relief_store_t(vio::event_loop_t &loop, gpu::device_t &device, survey_t *survey, tile_source_t *terrain, vio::thread_pool_t &pool, jobs_t &jobs, vio::cancellation_t &cancel, std::function<void()> changed)
   : _loop(loop)
   , _device(device)
   , _survey(survey)
@@ -36,8 +40,10 @@ relief_store_t::relief_store_t(vio::event_loop_t &loop, gpu::device_t &device, s
   , _jobs(jobs)
   , _cancel(cancel)
   , _changed(std::move(changed))
-  , _bounds(survey.bounds())
+  , _bounds(survey ? survey->bounds() : bounds_t{})
 {
+  if (terrain)
+    _terrain = std::make_unique<terrain_t>(loop, *terrain, pool);
   // From where all of it is some hundred pixels across. Further away it is as good as level.
   const double across = std::max({_bounds.high.x - _bounds.low.x, _bounds.high.y - _bounds.low.y, 1e-9});
   _first = std::clamp(int(std::floor(-std::log2(across))) - 2, 0, zoom_most);
@@ -51,13 +57,25 @@ relief_store_t::~relief_store_t()
 
 bool relief_store_t::reaches(tile_id_t tile) const noexcept
 {
+  return (_terrain && tile.z >= terrain_zoom_least) || surveyed(tile);
+}
+
+bool relief_store_t::shows_at(double zoom) const noexcept
+{
+  return _survey || zoom >= terrain_zoom_least;
+}
+
+bool relief_store_t::surveyed(tile_id_t tile) const noexcept
+{
+  if (!_survey)
+    return false;
   const double size = std::exp2(-tile.z);
   return tile.z >= _first && tile.x * size < _bounds.high.x && (tile.x + 1) * size > _bounds.low.x && tile.y * size < _bounds.high.y && (tile.y + 1) * size > _bounds.low.y;
 }
 
 void relief_store_t::add_site(tile_id_t tile, outlines_t outlines)
 {
-  if (_stopped || !reaches(tile) || _sites.find(tile))
+  if (_stopped || !surveyed(tile) || _sites.find(tile))
     return;
   _sites.insert(tile, {.outlines = std::make_shared<const outlines_t>(std::move(outlines))});
   load_site(tile);
@@ -66,10 +84,28 @@ void relief_store_t::add_site(tile_id_t tile, outlines_t outlines)
 std::size_t relief_store_t::want(std::uint64_t frame, std::span<const placed_tile_t> ground, int site_zoom, const std::function<bool(tile_id_t)> &without)
 {
   std::size_t missing = 0;
+  _lacking = false;
   for (const auto &[id, wrap] : ground)
   {
     if (!reaches(id))
       continue;
+    if (!surveyed(id))
+    {
+      if (auto *tile = _ground.find(id))
+      {
+        tile->used = frame;
+        continue;
+      }
+      _lacking = true;
+      if (_failed.contains(id))
+        continue;
+      ++missing;
+      // Something soon, if there is nothing to stand in for it: one for many.
+      if (const auto rough = id.ancestor(std::min(3, id.z - terrain_zoom_least)); rough != id && !surveyed(rough) && !_ground.nearest(id))
+        start(rough);
+      start(id);
+      continue;
+    }
     // Down from the first: each is made from the one before.
     std::shared_ptr<const relief_t> parent;
     for (int z = _first; z <= id.z; ++z)
@@ -81,6 +117,7 @@ std::size_t relief_store_t::want(std::uint64_t frame, std::span<const placed_til
         parent = tile->shape;
         continue;
       }
+      _lacking = true;
       if (_failed.contains(at))
         break;
       ++missing;
@@ -102,22 +139,62 @@ std::size_t relief_store_t::want(std::uint64_t frame, std::span<const placed_til
   return missing;
 }
 
+void relief_store_t::start(tile_id_t tile)
+{
+  if (!_stopped && !_busy.contains(tile) && !_failed.contains(tile) && !_ground.find(tile) && _fetching < fetches_most)
+    load_ground(tile, nullptr, nullptr);
+}
+
+// The failure is known until then, and nobody waits for the tile.
+vio::detached_task_t relief_store_t::ask_later(tile_id_t tile)
+{
+  _jobs.start();
+  const int times = std::min(_times[tile]++, 6);
+  (void)co_await vio::sleep(_loop, std::chrono::seconds(1 << times), &_cancel);
+  if (!_stopped)
+  {
+    _failed.erase(tile);
+    came();
+  }
+  _jobs.finish();
+}
+
 vio::detached_task_t relief_store_t::load_ground(tile_id_t tile, std::shared_ptr<const relief_t> parent, std::shared_ptr<const footprints_t> footprints)
 {
+  const bool measured = surveyed(tile);
+  int &count = measured ? _loading : _fetching;
   _busy.insert(tile);
-  ++_loading;
+  ++count;
   _jobs.start();
-  auto samples = co_await _survey.sample(tile, relief_margin, ground_samples, &_cancel);
-  std::shared_ptr<relief_t> made;
-  if (samples && !_stopped)
+  std::shared_ptr<const land_t> land;
+  std::string why;
+  if (_terrain && !(measured && parent && all_inside(tile, _bounds)))
   {
-    made = co_await on_pool<relief_t>(_loop, _pool, [tile, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), parent, footprints, bounds = _bounds]
-                                      { return std::make_shared<relief_t>(build_relief(tile, *samples, parent.get(), bounds, footprints.get())); });
+    if (auto got = co_await _terrain->land(tile, &_cancel))
+      land = std::move(*got);
+    else
+      why = got.error().msg;
   }
-  --_loading;
+  // A survey does without the rest of the world if it must: it may be read where there is no network.
+  std::expected<std::vector<sample_t>, vio::error_t> samples;
+  if (measured && !_stopped)
+  {
+    samples = co_await _survey->sample(tile, relief_margin, ground_samples, &_cancel);
+    if (!samples)
+      why = samples.error().msg;
+  }
+  std::shared_ptr<relief_t> made;
+  if (samples && (measured || land) && !_stopped)
+  {
+    made = co_await on_pool<relief_t>(_loop, _pool, [tile, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), parent, footprints, land, bounds = _bounds]
+                                      { return std::make_shared<relief_t>(build_relief(tile, *samples, parent.get(), bounds, footprints.get(), land.get())); });
+  }
+  --count;
   _busy.erase(tile);
   if (!_stopped)
   {
+    if (!why.empty())
+      _failure = std::format("heights of {}/{}/{}: {}", tile.z, tile.x, tile.y, why);
     ground_t out;
     if (made && send(out.vertices, gpu::buffer_kind_t::vertex, gpu::bytes_of(made->vertices), out.bytes) && send(out.points, gpu::buffer_kind_t::vertex, gpu::bytes_of(made->points), out.bytes))
     {
@@ -127,17 +204,19 @@ vio::detached_task_t relief_store_t::load_ground(tile_id_t tile, std::shared_ptr
       // The heights are asked for again; the rest is on the GPU.
       made->vertices = {};
       made->points = {};
-      raise(made->low, made->high);
+      raise({made->low, made->high});
       out.shape = std::move(made);
+      _times.erase(tile);
       _bytes += out.bytes;
       _ground.insert(tile, std::move(out));
+      _found.clear();
     }
     else
     {
       release(out);
       _failed.insert(tile);
-      if (!samples)
-        _failure = std::format("heights of {}/{}/{}: {}", tile.z, tile.x, tile.y, samples.error().msg);
+      if (!measured)
+        ask_later(tile);
     }
     came();
   }
@@ -161,12 +240,18 @@ vio::detached_task_t relief_store_t::load_site(tile_id_t tile)
   }
   if (!_stopped)
   {
-    auto samples = co_await _survey.sample(tile, relief_margin, site_samples, &_cancel);
+    std::shared_ptr<const land_t> land;
+    if (_terrain && !all_inside(tile, _bounds))
+    {
+      if (auto got = co_await _terrain->land(tile, &_cancel))
+        land = std::move(*got);
+    }
+    auto samples = co_await _survey->sample(tile, relief_margin, site_samples, &_cancel);
     std::shared_ptr<solids_t> made;
     if (samples && !_stopped)
     {
-      made = co_await on_pool<solids_t>(_loop, _pool, [tile, outlines, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), bounds = _bounds]
-                                        { return std::make_shared<solids_t>(build_solids(tile, *outlines, *samples, bounds)); });
+      made = co_await on_pool<solids_t>(_loop, _pool, [tile, outlines, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), land, bounds = _bounds]
+                                        { return std::make_shared<solids_t>(build_solids(tile, *outlines, *samples, bounds, land.get())); });
     }
     if (!_stopped)
     {
@@ -175,7 +260,7 @@ vio::detached_task_t relief_store_t::load_site(tile_id_t tile)
       {
         site.count = std::uint32_t(made->indices.size());
         site.heights = {made->low, made->high};
-        raise(made->low, made->high);
+        raise(site.heights);
       }
       else if (!samples)
       {
@@ -211,10 +296,10 @@ void relief_store_t::came()
     _changed();
 }
 
-void relief_store_t::raise(double low, double high) noexcept
+void relief_store_t::raise(const height_range_t &by) noexcept
 {
-  _heights.low = std::min(_heights.low, low);
-  _heights.high = std::max(_heights.high, high);
+  _heights.low = std::min(_heights.low, by.low);
+  _heights.high = std::max(_heights.high, by.high);
 }
 
 void relief_store_t::release(ground_t &tile)
@@ -229,10 +314,27 @@ void relief_store_t::release(site_t &tile)
   _device.destroy(tile.indices);
 }
 
-void relief_store_t::trim(std::uint64_t frame)
+bool relief_store_t::trim(std::uint64_t frame)
 {
+  // Of this frame alone: having been to the Himalayas is no reason to look for such mountains in Oslo.
+  const auto told = std::exchange(_heights, {1e300, -1e300});
+  _ground.each(
+    [&](tile_id_t, const ground_t &tile)
+    {
+      if (tile.used == frame)
+        raise({tile.shape->low, tile.shape->high});
+    });
+  _sites.each(
+    [&](tile_id_t, const site_t &tile)
+    {
+      if (tile.used == frame && tile.count > 0)
+        raise(tile.heights);
+    });
+  if (_lacking || _heights.low > _heights.high)
+    _heights = {std::min(_heights.low, 0.0), std::max(_heights.high, 0.0)};
+  const bool settled = _heights.low >= told.low - 1 && _heights.high <= told.high + 1;
   if (_bytes <= bytes_most)
-    return;
+    return settled;
   struct old_t
   {
     std::uint64_t used;
@@ -256,7 +358,7 @@ void relief_store_t::trim(std::uint64_t frame)
   for (const auto &[used, id, site] : old)
   {
     if (_bytes <= bytes_most)
-      return;
+      break;
     if (site)
     {
       auto &tile = *_sites.find(id);
@@ -273,8 +375,10 @@ void relief_store_t::trim(std::uint64_t frame)
       _bytes -= tile.bytes;
       release(tile);
       _ground.erase(id);
+      _found.clear();
     }
   }
+  return settled;
 }
 
 relief_store_t::ground_t *relief_store_t::ground(tile_id_t tile) noexcept
@@ -304,14 +408,22 @@ double relief_store_t::height(world_t world) noexcept
   const double x = world.x - std::floor(world.x);
   if (world.y < 0 || world.y >= 1)
     return 0;
-  const double count = std::exp2(zoom_most);
+  constexpr double count = 1 << zoom_most;
   const tile_id_t deepest{zoom_most, std::uint32_t(x * count), std::uint32_t(world.y * count)};
-  tile_id_t at;
-  const auto *tile = reaches(deepest) ? ground_round(deepest, at) : nullptr;
-  if (!tile)
+  constexpr std::uint32_t side = 64;
+  if (_found.empty())
+    _found.resize(std::size_t(side) * side);
+  auto &found = _found[std::size_t(deepest.y % side * side + deepest.x % side)];
+  if (!found.known || found.place != deepest)
+  {
+    found = {.place = deepest, .known = true};
+    if (const auto *tile = reaches(deepest) ? ground_round(deepest, found.at) : nullptr)
+      found.shape = tile->shape.get();
+  }
+  if (!found.shape)
     return 0;
-  const double part = std::exp2(at.z);
-  return tile->shape->at((x * part - at.x) * tile_units, (world.y * part - at.y) * tile_units);
+  const double part = double(1 << found.at.z);
+  return found.shape->at((x * part - found.at.x) * tile_units, (world.y * part - found.at.y) * tile_units);
 }
 
 const height_range_t &relief_store_t::heights() const noexcept

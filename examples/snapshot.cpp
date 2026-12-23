@@ -3,7 +3,7 @@
 //   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [style [pitch in degrees [relief]]]]]]
 //
 // A style is one of tessera::styles(), such as fjord-light, which is what it is without one. Relief is
-// what is shown of the heights TESSERA_DEW gives (heights.h): none, ground, solid or points.
+// what is shown of the heights (heights.h): none, ground, solid or points.
 //
 // TESSERA_TILES is another place to get tiles from: a URL with {z}, {x} and {y} in it. TESSERA_API is
 // what to draw with: vulkan, gl, d3d11, d3d12 or metal.
@@ -43,6 +43,7 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
   if (const char *url = std::getenv("TESSERA_TILES"))
     from.url = url;
   const auto source = tessera::make_http_source(loop, from);
+  const auto terrain = terrain_from_environment(loop);
   vio::thread_pool_t pool(2);
   const auto survey = co_await survey_from_environment(loop, pool);
   if (!survey)
@@ -51,6 +52,7 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
     co_return 1;
   }
   tessera::map_config_t config;
+  config.terrain = terrain.get();
   config.survey = survey->get();
   config.relief = options.relief;
   config.style = options.style();

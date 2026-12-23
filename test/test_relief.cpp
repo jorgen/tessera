@@ -10,6 +10,7 @@
 
 #include "device.h"
 #include "ground.h"
+#include "terrain.h"
 #include "tessera/map.h"
 #include "tessera/relief.h"
 #include "tile_writer.h"
@@ -339,4 +340,271 @@ TEST_CASE("map: a survey that cannot be read is a level map, and says so")
              CHECK(map.last_failure().find("unreadable") != std::string::npos);
              CHECK(survey.asked < 20);
            });
+}
+
+namespace
+{
+// A picture of heights, as PNG allows them to be without packing anything. Its rows take turns at the
+// filters there are.
+std::vector<std::byte> picture_of(double (*height)(int, int))
+{
+  std::vector<std::uint8_t> raw;
+  std::vector<std::uint8_t> above(768);
+  for (int y = 0; y < terrain_side; ++y)
+  {
+    std::vector<std::uint8_t> row;
+    for (int x = 0; x < terrain_side; ++x)
+    {
+      const auto v = std::uint32_t(std::lround((height(x, y) + 32768) * 256));
+      for (const int shift : {16, 8, 0})
+        row.push_back(std::uint8_t(v >> shift));
+    }
+    const int filter = y % 5;
+    raw.push_back(std::uint8_t(filter));
+    for (std::size_t i = 0; i < row.size(); ++i)
+    {
+      const int a = i >= 3 ? row[i - 3] : 0;
+      const int b = above[i];
+      const int c = i >= 3 ? above[i - 3] : 0;
+      const int p = a + b - c;
+      const int nearest = std::abs(p - a) <= std::abs(p - b) && std::abs(p - a) <= std::abs(p - c) ? a : std::abs(p - b) <= std::abs(p - c) ? b : c;
+      const int guesses[] = {0, a, b, (a + b) / 2, nearest};
+      raw.push_back(std::uint8_t(row[i] - guesses[filter]));
+    }
+    above = row;
+  }
+  std::vector<std::uint8_t> packed{0x78, 0x01};
+  std::uint32_t one = 1;
+  std::uint32_t two = 0;
+  for (const auto v : raw)
+  {
+    one = (one + v) % 65521;
+    two = (two + one) % 65521;
+  }
+  for (std::size_t at = 0; at < raw.size(); at += 65535)
+  {
+    const auto size = std::min<std::size_t>(raw.size() - at, 65535);
+    packed.insert(packed.end(), {std::uint8_t(at + size == raw.size()), std::uint8_t(size), std::uint8_t(size >> 8), std::uint8_t(~size), std::uint8_t(~size >> 8)});
+    packed.insert(packed.end(), raw.begin() + std::ptrdiff_t(at), raw.begin() + std::ptrdiff_t(at + size));
+  }
+  std::vector<std::uint8_t> out{0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+  const auto number = [](std::vector<std::uint8_t> &to, std::uint32_t v)
+  {
+    for (const int shift : {24, 16, 8, 0})
+      to.push_back(std::uint8_t(v >> shift));
+  };
+  number(packed, two << 16 | one);
+  const auto chunk = [&](const char *name, const std::vector<std::uint8_t> &body)
+  {
+    number(out, std::uint32_t(body.size()));
+    out.insert(out.end(), name, name + 4);
+    out.insert(out.end(), body.begin(), body.end());
+    number(out, 0); // nobody looks at the sum
+  };
+  chunk("IHDR", {0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0});
+  // In two parts, as they may come.
+  const auto half = packed.begin() + std::ptrdiff_t(packed.size() / 2);
+  chunk("IDAT", {packed.begin(), half});
+  chunk("IDAT", {half, packed.end()});
+  chunk("IEND", {});
+  std::vector<std::byte> bytes;
+  for (const auto v : out)
+    bytes.push_back(std::byte(v));
+  return bytes;
+}
+
+// The world goes up to the east by a metre for each pixel of zoom 12.
+struct slope_source_t final : tile_source_t
+{
+  int asked = 0;
+  int failures = 0; // so many first
+  [[nodiscard]] int zoom_most() const noexcept override
+  {
+    return 15;
+  }
+  vio::task_t<std::expected<std::vector<std::byte>, vio::error_t>> fetch(tile_id_t tile, vio::cancellation_t *) override
+  {
+    ++asked;
+    if (failures > 0)
+    {
+      --failures;
+      co_return std::unexpected(vio::error_t{.code = -1, .msg = "no network"});
+    }
+    static double left, step;
+    step = std::exp2(12 - tile.z);
+    left = (double(tile.x) * std::exp2(-tile.z) * 4096 - 2170) * 256;
+    co_return picture_of([](int x, int) { return left + (x + 0.5) * step; });
+  }
+};
+
+double slope_at(world_t world)
+{
+  return std::max((world.x * 4096 - 2170) * 256, 0.0);
+}
+
+void with_terrain(int failures, survey_t *survey, vio::task_t<void> (*test)(vio::event_loop_t &, map_t &, gpu::target_t, slope_source_t &))
+{
+  on_each_device(
+    [&](gpu::device_t &device)
+    {
+      auto target = device.create_target({512, 512});
+      REQUIRE(target);
+      vio::run(
+        [&](vio::event_loop_t &loop) -> vio::task_t<int>
+        {
+          plain_source_t source;
+          slope_source_t terrain;
+          terrain.failures = failures;
+          map_config_t config;
+          config.terrain = &terrain;
+          config.survey = survey;
+          auto map = map_t::create(loop, device, source, std::move(config));
+          REQUIRE(map);
+          co_await test(loop, **map, *target, terrain);
+          co_await (*map)->close();
+          co_return 0;
+        });
+      device.destroy(*target);
+    });
+}
+} // namespace
+
+TEST_CASE("terrain: a picture's colours are heights, and the sea is level")
+{
+  const auto read = read_terrain(picture_of([](int x, int y) { return x * 3.5 + y * 0.25 - 100; }));
+  REQUIRE_MESSAGE(read, (read ? "" : read.error()));
+  REQUIRE(read->size() == 65536);
+  for (const auto &[x, y] : {std::pair{255, 0}, {100, 1}, {77, 2}, {200, 3}, {31, 254}, {255, 255}})
+    CHECK((*read)[std::size_t(y * 256 + x)] == doctest::Approx(x * 3.5 + y * 0.25 - 100));
+  CHECK((*read)[0] == 0);
+
+  auto broken = picture_of([](int, int) { return 1.0; });
+  CHECK_FALSE(read_terrain(std::span(broken).first(5000)));
+  CHECK_FALSE(read_terrain(std::span(broken).first(20)));
+  broken[100] = std::byte(77);
+  broken[broken.size() - 40] = std::byte(77);
+  CHECK_FALSE(read_terrain(broken));
+  broken[25] = std::byte(3);
+  CHECK_FALSE(read_terrain(broken));
+}
+
+TEST_CASE("relief: at its end a survey goes over into the land round it")
+{
+  land_t land;
+  land.heights.assign(std::size_t(land_t::wide) * land_t::wide, 40.0f);
+  auto samples = plane([](double, double) { return 100.0; });
+  for (int i = 0; i < 100; ++i)
+    samples.push_back({4000.0f + float(i % 10) * 18, 4000.0f + float(i / 10) * 18, 130, sample_kind_t::other});
+  // The survey ends in the middle of the tile.
+  const double size = 1.0 / 16384;
+  const bounds_t half{{(oslo.x + 0.4) * size, (oslo.y - 1) * size}, {(oslo.x + 2) * size, (oslo.y + 2) * size}};
+  CHECK_FALSE(all_inside(oslo, half));
+  CHECK(all_inside(oslo, everywhere));
+  const auto made = build_relief(oslo, samples, nullptr, half, nullptr, &land);
+  CHECK(made.at(1000, 4000) == doctest::Approx(40));
+  CHECK(made.at(8000, 4000) == doctest::Approx(100));
+  CHECK(made.at(4090, 4000) > 45);
+  CHECK(made.at(4090, 4000) < 95);
+  // Trees along the end are as high as anywhere, or not there.
+  auto wood = samples;
+  for (int x = 3300; x < 8000; x += 7)
+    wood.push_back({float(x), 2000.0f + float(x % 97), 112, sample_kind_t::plant});
+  const auto trees = build_relief(oslo, wood, nullptr, half, nullptr, &land);
+  CHECK(trees.plants > 300);
+  for (const auto &point : std::span(trees.points).first(trees.plants))
+    CHECK(std::abs(point.z - trees.at(point.x, point.y) - 12) < 3);
+  // A house there is as much over the ground as it is in the world.
+  const auto solids = build_solids(oslo, house(3990, 3990, 4190, 4190), samples, half, &land);
+  REQUIRE(solids.buildings == 1);
+  CHECK(solids.high - made.at(4090, 4090) == doctest::Approx(30).epsilon(0.05));
+  // Nothing but land.
+  CHECK(build_relief(oslo, {}, nullptr, bounds_t{}, nullptr, &land).at(3000, 3000) == doctest::Approx(40));
+}
+
+TEST_CASE("map: the world has hills without a survey, out of few pictures")
+{
+  with_terrain(0, nullptr,
+               [](vio::event_loop_t &loop, map_t &map, gpu::target_t target, slope_source_t &terrain) -> vio::task_t<void>
+               {
+                 view_t view{.center = {(oslo.x + 0.5) / 16384, (oslo.y + 0.5) / 16384}, .zoom = 14, .size = {512, 512}};
+                 view.pitch = 0.9;
+                 const auto frame = co_await settle(loop, map, target, view);
+                 CHECK(frame.missing_relief == 0);
+                 CHECK(frame.scene_draws > 0);
+                 CHECK(map.last_failure().empty());
+                 for (const double x : {0.0, 0.3, 0.999, 1.2})
+                 {
+                   const world_t place{(oslo.x + x) / 16384, (oslo.y + 0.4) / 16384};
+                   CHECK(map.height(place) == doctest::Approx(slope_at(place)).epsilon(0.002));
+                 }
+                 CHECK(terrain.asked < 12);
+                 // Drawn once and for all.
+                 const auto again = map.render(target, view);
+                 REQUIRE(again);
+                 CHECK(again->times.render == 0);
+                 // From far away the world is one flat picture.
+                 view.zoom = 3;
+                 view.pitch = 0;
+                 CHECK((co_await settle(loop, map, target, view)).pictures == 0);
+               });
+}
+
+TEST_CASE("map: a view that knows only of mountains higher than its camera still looks for its own ground")
+{
+  with_terrain(0, nullptr,
+               [](vio::event_loop_t &loop, map_t &map, gpu::target_t target, slope_source_t &) -> vio::task_t<void>
+               {
+                 // Far to the east the ground is thousands of metres up. The camera is told that it is at 0.
+                 view_t view{.center = {(oslo.x + 160.5) / 16384, (oslo.y + 0.5) / 16384}, .zoom = 15, .size = {512, 512}};
+                 view.pitch = 1;
+                 for (int i = 0; i < 200; ++i)
+                 {
+                   const auto frame = map.render(target, view);
+                   REQUIRE(frame);
+                   REQUIRE(frame->wanted > 0);
+                   (void)co_await vio::sleep(loop, 1ms);
+                 }
+                 view.ground = map.height(view.center);
+                 CHECK(view.ground > 8000);
+                 CHECK((co_await settle(loop, map, target, view)).tiles > 0);
+               });
+}
+
+TEST_CASE("map: heights that did not come are asked for again")
+{
+  with_terrain(3, nullptr,
+               [](vio::event_loop_t &loop, map_t &map, gpu::target_t target, slope_source_t &) -> vio::task_t<void>
+               {
+                 view_t view{.center = {(oslo.x + 0.5) / 16384, (oslo.y + 0.5) / 16384}, .zoom = 14, .size = {512, 512}};
+                 (void)co_await settle(loop, map, target, view);
+                 CHECK(map.last_failure().find("no network") != std::string::npos);
+                 for (int i = 0; i < 600 && std::abs(map.height(view.center) - slope_at(view.center)) > 1; ++i)
+                 {
+                   REQUIRE(map.render(target, view));
+                   (void)co_await vio::sleep(loop, 5ms);
+                 }
+                 CHECK(map.height(view.center) == doctest::Approx(slope_at(view.center)).epsilon(0.002));
+               });
+}
+
+TEST_CASE("map: a survey stands in the world's terrain, and does without it")
+{
+  for (const int failures : {0, 1000000})
+  {
+    plain_survey_t survey;
+    static bool land;
+    land = failures == 0;
+    with_terrain(failures, &survey,
+                 [](vio::event_loop_t &loop, map_t &map, gpu::target_t target, slope_source_t &) -> vio::task_t<void>
+                 {
+                   view_t view{.center = {(oslo.x + 0.5) / 16384, (oslo.y + 0.5) / 16384}, .zoom = 14, .size = {512, 512}};
+                   view.pitch = 0.9;
+                   (void)co_await settle(loop, map, target, view);
+                   CHECK(std::abs(map.height({(oslo.x + 0.1) / 16384, (oslo.y + 0.1) / 16384}) - 60) < 1);
+                   // Outside the survey.
+                   const world_t place{(oslo.x + 0.5) / 16384, (oslo.y - 1.3) / 16384};
+                   if (land)
+                     CHECK(map.height(place) == doctest::Approx(slope_at(place)).epsilon(0.002));
+                 });
+  }
 }

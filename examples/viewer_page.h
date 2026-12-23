@@ -12,7 +12,8 @@
 // that a view can be linked to, two fingers, and what it says when something is wrong.
 namespace page
 {
-// `view` moved to where the address says, #zoom/lat/lon and then /degrees for one that is turned.
+// `view` moved to where the address says: #zoom/lat/lon, then /degrees if it is turned, and after those
+// /degrees again if it leans back.
 [[nodiscard]] std::optional<tessera::view_t> place(tessera::view_t view);
 // Puts what is shown in the address, soon and not each time.
 void show(const tessera::view_t &view);

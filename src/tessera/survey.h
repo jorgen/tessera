@@ -45,7 +45,7 @@ class survey_t
 {
 public:
   virtual ~survey_t() = default;
-  // Where there are points, about. Outside the ground is level, at 0.
+  // Where there are points, about. Towards the end of it the ground becomes what it is outside.
   [[nodiscard]] virtual bounds_t bounds() const noexcept = 0;
   // At most about `most` points of a tile and of `margin` of its units round it, spread evenly:
   // fewer are asked for to see it from far away.

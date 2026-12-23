@@ -38,6 +38,16 @@ struct relief_t
   [[nodiscard]] float at(double x, double y) const noexcept;
 };
 
+// The ground of a tile as it is known without a survey: at the corners of its relief_t's cells, and of one
+// more to every side.
+struct land_t
+{
+  static constexpr int wide = relief_t::side + 2;
+  std::vector<float> heights; // wide * wide of them
+  // In the tile's units.
+  [[nodiscard]] float at(double x, double y) const noexcept;
+};
+
 // The triangles of every relief_t: `vertices` always has the same shape.
 [[nodiscard]] std::vector<std::uint32_t> relief_indices();
 
@@ -64,9 +74,12 @@ constexpr double relief_margin = 2.0 * tile_units / relief_t::cells;
 
 // `parent` is the tile one zoom further out, null for the first: where a tile has no points of the
 // ground, under a building or on water, it goes on as the parent does, so that neighbours agree.
-// Towards the end of `bounds` the ground goes down to 0. With `footprints`, what stands in one is a
+// Towards the end of `bounds` the ground goes over into `land`, or without that down to 0. With `footprints`, what stands in one is a
 // building's; and where the samples tell no kinds apart, what stands outside is a plant.
-[[nodiscard]] relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const relief_t *parent, const bounds_t &bounds, const footprints_t *footprints = nullptr);
+[[nodiscard]] relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const relief_t *parent, const bounds_t &bounds, const footprints_t *footprints = nullptr, const land_t *land = nullptr);
+
+// Whether a tile and what is just round it are so far inside that land_t does not show in it.
+[[nodiscard]] bool all_inside(tile_id_t tile, const bounds_t &bounds) noexcept;
 
 // Buildings with their walls: each outline raised to the height of the points in it. Where a building
 // has no points it is left out.
@@ -78,5 +91,5 @@ struct solids_t
   float low = 0;
   float high = 0;
 };
-[[nodiscard]] solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<const sample_t> samples, const bounds_t &bounds);
+[[nodiscard]] solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<const sample_t> samples, const bounds_t &bounds, const land_t *land = nullptr);
 } // namespace tessera

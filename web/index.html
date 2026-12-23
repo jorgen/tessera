@@ -8,13 +8,15 @@
   <title>tessera</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://vector.openstreetmap.org" crossorigin>
+  <link rel="preconnect" href="https://s3.amazonaws.com" crossorigin>
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f1ea; overscroll-behavior: none; }
     body { font: 13px/1.5 system-ui, sans-serif; color: #26262e; }
     /* vui takes this canvas for its window, and its size here for the window's. */
     #canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-    #credit { position: fixed; right: 8px; bottom: 8px; padding: 1px 7px; border-radius: 4px; background: rgb(255 255 255 / 0.82); font-size: 12px; color: #26262e; text-decoration: none; }
-    #credit:hover, #credit:focus-visible { text-decoration: underline; }
+    #credit { position: fixed; right: 8px; bottom: 8px; padding: 1px 7px; border-radius: 4px; background: rgb(255 255 255 / 0.82); font-size: 12px; color: #26262e; }
+    #credit a { color: inherit; text-decoration: none; }
+    #credit a:hover, #credit a:focus-visible { text-decoration: underline; }
     #note { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; padding: 24px; text-align: center; pointer-events: none; }
     #note.wrong { pointer-events: auto; background: #f4f1ea; font-size: 15px; }
     #note p { margin: 0 0 8px; max-width: 30em; }
@@ -25,7 +27,7 @@
 <body>
   <canvas id="canvas" aria-label="A map. Drag to move it, scroll or pinch to zoom."></canvas>
   <div id="note" role="status"><p>Loading the map…</p></div>
-  <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+  <div id="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>, <a href="credits.html" target="_blank" rel="noopener">heights</a></div>
   <noscript><p>This map needs JavaScript and WebGPU.</p></noscript>
   <script>
     const note = document.getElementById('note');

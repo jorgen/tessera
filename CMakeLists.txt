@@ -72,7 +72,7 @@ elseif(APPLE)
 endif()
 
 add_library(tessera STATIC
-    src/view.cpp src/quadtree.cpp src/mvt.cpp src/style.cpp src/geometry.cpp src/shore.cpp src/distance_field.cpp src/text.cpp src/labels.cpp src/source.cpp src/ground.cpp src/relief.cpp src/relief_store.cpp src/map.cpp)
+    src/view.cpp src/quadtree.cpp src/mvt.cpp src/style.cpp src/geometry.cpp src/shore.cpp src/distance_field.cpp src/text.cpp src/labels.cpp src/source.cpp src/ground.cpp src/relief.cpp src/terrain.cpp src/relief_store.cpp src/map.cpp)
 add_library(tessera::tessera ALIAS tessera)
 target_link_libraries(tessera PUBLIC tessera_gpu vio PRIVATE tessera_freetype tessera_harfbuzz)
 if(EMSCRIPTEN)

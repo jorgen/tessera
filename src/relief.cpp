@@ -34,7 +34,7 @@ namespace
 {
 constexpr int cell_units = tile_units / relief_t::cells;
 // The grid that is worked on has a row more on each side, for which way the ground faces at them.
-constexpr int wide = relief_t::side + 2;
+constexpr int wide = land_t::wide;
 
 struct cell_t
 {
@@ -113,6 +113,10 @@ std::int16_t to_unit(float v)
   return std::int16_t(std::clamp(std::lround(v), -32768L, 32767L));
 }
 
+// What stands on the ground is drawn from where the survey counts for this much. Nearer its end the real
+// ground cannot be told from the one that is drawn, and a tree would be a tower.
+constexpr float edge_least = 0.3f;
+
 // 0 at the end of what was surveyed and 1 from some way inside.
 struct edge_t
 {
@@ -149,6 +153,26 @@ float relief_t::at(double x, double y) const noexcept
   const float py = float(fy - top);
   const auto *row = heights.data() + top * side + left;
   return (row[0] * (1 - px) + row[1] * px) * (1 - py) + (row[side] * (1 - px) + row[side + 1] * px) * py;
+}
+
+float land_t::at(double x, double y) const noexcept
+{
+  const double fx = std::clamp(x / cell_units + 1, 0.0, double(wide - 1));
+  const double fy = std::clamp(y / cell_units + 1, 0.0, double(wide - 1));
+  const int left = std::min(int(fx), wide - 2);
+  const int top = std::min(int(fy), wide - 2);
+  const float px = float(fx - left);
+  const float py = float(fy - top);
+  const auto *row = heights.data() + top * wide + left;
+  return (row[0] * (1 - px) + row[1] * px) * (1 - py) + (row[wide] * (1 - px) + row[wide + 1] * px) * py;
+}
+
+bool all_inside(tile_id_t tile, const bounds_t &bounds) noexcept
+{
+  const edge_t edge(tile, bounds);
+  const double low = -relief_margin;
+  const double high = tile_units + relief_margin;
+  return edge(low, low) >= 1 && edge(high, low) >= 1 && edge(low, high) >= 1 && edge(high, high) >= 1;
 }
 
 std::vector<std::uint32_t> relief_indices()
@@ -286,11 +310,12 @@ bool footprints_t::built(tile_id_t tile, float x, float y) const noexcept
   return column >= 0 && row >= 0 && column < across && row < across && _built[std::size_t(row) * across + std::size_t(column)];
 }
 
-relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const relief_t *parent, const bounds_t &bounds, const footprints_t *footprints)
+relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const relief_t *parent, const bounds_t &bounds, const footprints_t *footprints, const land_t *land)
 {
   const edge_t edge(tile, bounds);
+  const auto outside = [&](double x, double y) { return land ? land->at(x, y) : 0.0f; };
   // What the ground would be without points of its own, and then how far those are from that.
-  const auto base = [&](double x, double y) { return parent ? parent->at(x * 0.5 + (tile.x & 1) * tile_units * 0.5, y * 0.5 + (tile.y & 1) * tile_units * 0.5) : 0.0f; };
+  const auto base = [&](double x, double y) { return parent ? parent->at(x * 0.5 + (tile.x & 1) * tile_units * 0.5, y * 0.5 + (tile.y & 1) * tile_units * 0.5) : outside(x, y); };
   std::vector<cell_t> grid(std::size_t(wide) * std::size_t(wide));
   for (const auto &sample : samples)
   {
@@ -304,8 +329,9 @@ relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const r
     const int top = int(fy);
     const float px = fx - float(left);
     const float py = fy - float(top);
-    // The parent's ground goes down at the end of the survey, and this must not be put on top.
-    const float off = sample.z * edge(sample.x, sample.y) - base(sample.x, sample.y);
+    // The parent's ground goes over into the land at the end of the survey, and so must this.
+    const float around = outside(sample.x, sample.y);
+    const float off = around + (sample.z - around) * edge(sample.x, sample.y) - base(sample.x, sample.y);
     const float weights[] = {(1 - px) * (1 - py), px * (1 - py), (1 - px) * py, px * py};
     for (int i = 0; i < 4; ++i)
     {
@@ -320,7 +346,7 @@ relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const r
     const auto &cell = grid[std::size_t((y + 1) * wide + x + 1)];
     const float value = base(x * cell_units, y * cell_units) + (cell.weight > 0 ? cell.sum / cell.weight : 0.0f);
     // Filled from far away it may not know where the survey ends.
-    return edge(x * cell_units, y * cell_units) <= 0 ? 0.0f : value;
+    return edge(x * cell_units, y * cell_units) <= 0 ? outside(x * cell_units, y * cell_units) : value;
   };
 
   relief_t out;
@@ -360,10 +386,11 @@ relief_t build_relief(tile_id_t tile, std::span<const sample_t> samples, const r
       if (kind_of(sample) != kind)
         continue;
       const float in = edge(sample.x, sample.y);
-      if (in <= 0)
+      if (in < edge_least)
         continue;
       const float ground = out.at(sample.x, sample.y);
-      const float above = sample.z - ground / in;
+      const float around = outside(sample.x, sample.y);
+      const float above = sample.z - (around + (ground - around) / in);
       // A few points of any scan are of birds, or of nothing. And what nobody told from a tree is one
       // only if it is higher than a car.
       const float least = kind == sample_kind_t::plant && sample.kind == sample_kind_t::other ? 2.5f : 0.4f;
@@ -479,13 +506,13 @@ bool is_inside(const std::vector<std::vector<corner_t>> &rings, float x, float y
 }
 } // namespace
 
-solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<const sample_t> samples, const bounds_t &bounds)
+solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<const sample_t> samples, const bounds_t &bounds, const land_t *land)
 {
   solids_t out;
   if (outlines.buildings.empty() || samples.empty())
     return out;
   // What the ground is round a building, from the same points.
-  const auto ground = build_relief(tile, samples, nullptr, bounds);
+  const auto ground = build_relief(tile, samples, nullptr, bounds, nullptr, land);
   const edge_t edge(tile, bounds);
   const bins_t bins(samples);
   std::vector<std::vector<corner_t>> rings;
@@ -520,7 +547,7 @@ solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<cons
       base = std::min(base, ground.at(p.x, p.y));
     }
     const float in = edge((left + right) * 0.5, (top + bottom) * 0.5);
-    if (in <= 0)
+    if (in < edge_least)
       continue;
     // Of a building's own points if the survey knows them, and else of all that is not on the ground.
     for (const bool sure : {true, false})
@@ -544,7 +571,9 @@ solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<cons
     const auto nth = tops.begin() + std::ptrdiff_t(tops.size() * 7 / 10);
     std::ranges::nth_element(tops, nth);
     const float middle = ground.at((left + right) * 0.5, (top + bottom) * 0.5);
-    const float roof = std::max(*nth - middle / in + middle, base + 2.0f);
+    const float around = land ? land->at((left + right) * 0.5, (top + bottom) * 0.5) : 0.0f;
+    // As far over the ground that is drawn as it was measured to be over the real one.
+    const float roof = std::max(*nth - (around + (middle - around) / in) + middle, base + 2.0f);
     const float floor = base - 4; // the ground that is drawn may be lower than this one
     if (roof - floor > 500)
       continue;

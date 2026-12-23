@@ -254,19 +254,22 @@ struct map_t::impl_t
         return ok;
     }
     if (!arrived.empty())
-    {
-      // The rest next frame, which something has to ask for. close() waits for this too: it is
-      // about the map, and the map may go before the loop comes to it.
-      jobs.start();
-      loop.run_in_loop(
-        [this]
-        {
-          if (changed)
-            changed();
-          jobs.finish();
-        });
-    }
+      ask_again(); // the rest next frame
     return {};
+  }
+
+  // For another frame, which something has to ask for. close() waits for this too: it is about the
+  // map, and the map may go before the loop comes to it.
+  void ask_again()
+  {
+    jobs.start();
+    loop.run_in_loop(
+      [this]
+      {
+        if (changed)
+          changed();
+        jobs.finish();
+      });
   }
 
   // Let go of what was used longest ago, never of what this frame used.
@@ -339,9 +342,9 @@ struct map_t::impl_t
       last = now;
     };
     // From straight above and with no heights the map is one picture; else it is some, on the ground.
-    const bool heights = relief && config.relief != relief_look_t::none;
+    const bool heights = relief && config.relief != relief_look_t::none && relief->shows_at(view.zoom);
     const bool scene = view.pitch != 0 || heights;
-    const auto known = heights ? relief->heights() : height_range_t{};
+    const auto known = heights_in(view, heights);
     wanted = scene ? cover_ground(view, std::clamp(int(std::floor(view.zoom)), 0, source.zoom_most()), known) : cover(view, source.zoom_most());
     lap(out.times.tiles);
     if (auto sent = upload_arrived(); !sent)
@@ -426,9 +429,10 @@ struct map_t::impl_t
       return std::unexpected(done.error());
     lap(out.times.render);
     trim();
+    bool settled = true;
     if (relief)
     {
-      relief->trim(frame);
+      settled = relief->trim(frame);
       out.relief_bytes = relief->bytes();
     }
 
@@ -440,7 +444,10 @@ struct map_t::impl_t
     out.gpu_bytes = tile_bytes;
     out.failed = failed;
     out.built = tiles_made;
-    shown = {target, view, out};
+    if (settled)
+      shown = {target, view, out};
+    else
+      ask_again();
     return out;
   }
 
@@ -531,6 +538,16 @@ struct map_t::impl_t
     return {};
   }
 
+  // With the middle of the view, whatever else is known: where only mountains have come, higher than the
+  // camera is while it waits for the valley it is over, there would be nothing to see, or to load.
+  height_range_t heights_in(const view_t &view, bool heights) const
+  {
+    if (!heights)
+      return {};
+    const auto &known = relief->heights();
+    return {std::min(known.low, view.ground), std::max(known.high, view.ground)};
+  }
+
   // The map drawn flat into pictures, and the parts of a scene that show them on the ground, with what
   // stands on it.
   std::expected<void, std::string> draw_scene(const view_t &view, const std::vector<stand_in_t> &places, bool heights, frame_t &out, std::vector<gpu::scene_draw_t> &parts)
@@ -549,7 +566,7 @@ struct map_t::impl_t
       tile_sight_t sight;
     };
     std::vector<piece_t> pieces;
-    const auto known = heights ? relief->heights() : height_range_t{};
+    const auto known = heights_in(view, heights);
     const auto ground = cover_ground(view, std::clamp(int(std::floor(view.zoom)), 0, relief_store_t::zoom_most), known);
     if (heights)
       out.missing_relief = relief->want(frame, ground, source.zoom_most(), [this](tile_id_t id) { return failures.contains(id); });
@@ -562,6 +579,7 @@ struct map_t::impl_t
       tile_id_t found_at;
       if (auto *own = heights && relief->reaches(tile.id) ? relief->ground_round(tile.id, found_at) : nullptr)
       {
+        own->used = frame;
         piece.level = false;
         piece.heights = {own->shape->low, own->shape->high};
         piece.vertices = own->vertices;
@@ -667,7 +685,7 @@ struct map_t::impl_t
     if (int(std::floor(view.zoom)) < depth)
       return;
     const auto &colors = style->relief;
-    const auto known = relief->heights();
+    const auto known = heights_in(view, true);
     std::vector<placed_tile_t> pointed;
     const auto see = cover_ground(view, std::min(int(std::floor(view.zoom)), relief_store_t::zoom_most), known);
     for (const auto &tile : see)
@@ -683,7 +701,7 @@ struct map_t::impl_t
     const bool solid = config.relief == relief_look_t::solid;
     for (const auto &tile : cover_ground(view, depth, known))
     {
-      if (!solid || !relief->reaches(tile.id))
+      if (!solid || !relief->surveyed(tile.id))
         continue;
       auto *site = relief->site(tile.id);
       out.missing_relief += site && site->ready ? 0 : failures.contains(tile.id) ? 0 : 1;
@@ -764,9 +782,9 @@ std::expected<std::unique_ptr<map_t>, std::string> map_t::create(vio::event_loop
   map->_impl = std::make_unique<impl_t>(loop, device, source, std::move(config));
   map->_impl->text = std::move(*text);
   map->_impl->glyphs = *glyphs;
-  if (auto &impl = *map->_impl; impl.config.survey)
+  if (auto &impl = *map->_impl; impl.config.survey || impl.config.terrain)
   {
-    impl.relief = std::make_unique<relief_store_t>(loop, device, *impl.config.survey, impl.pool, impl.jobs, impl.cancel,
+    impl.relief = std::make_unique<relief_store_t>(loop, device, impl.config.survey, impl.config.terrain, impl.pool, impl.jobs, impl.cancel,
                                                    [&impl]
                                                    {
                                                      impl.shown.reset();

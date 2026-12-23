@@ -4,8 +4,8 @@
 //   tessera_viewer [<lat> <lon> <zoom> [milliseconds [pitch in degrees]]]
 //
 // Drag to move, wheel to zoom, drag with the right button to turn, and up and down to lean back. The
-// button that names the look goes on to the next one, and with heights (heights.h) so does the one
-// that names what is shown of them. With a number of milliseconds it closes by itself. In a browser what is shown is
+// button that names the look goes on to the next one, and so does the one that names what is shown of
+// the heights (heights.h). With a number of milliseconds it closes by itself. In a browser what is shown is
 // in the page's address instead, two fingers move, zoom and turn, and viewer_page.h is what it has to
 // do with the page. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
 // {z}, {x} and {y} in it, TESSERA_APPLICATION what the program calls itself to that server, and
@@ -161,8 +161,10 @@ struct viewer_t
   tessera::view_t camera;
   // Which of tessera::styles().
   std::size_t look = 0;
-  // Whether there are heights, what of them is shown, and whose they are.
+  // Whether there are heights, what of them is shown, and whose they are. Only a scan has buildings, so
+  // without one the first of `reliefs` to choose is Hills.
   bool heights = false;
+  std::size_t relief_first = 0;
   std::size_t relief = 0;
   std::string credit = "\u00a9 OpenStreetMap contributors";
 
@@ -438,7 +440,7 @@ struct viewer_t
         }
         else if (press->source == &stand.press)
         {
-          relief = (relief + 1) % std::size(reliefs);
+          relief = relief + 1 < std::size(reliefs) ? relief + 1 : relief_first;
           painter->map().set_relief(reliefs[relief].look);
         }
         else
@@ -497,11 +499,13 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   if (const char *name = std::getenv("TESSERA_APPLICATION"))
     from.application = name;
   const auto source = tessera::make_http_source(loop, from);
+  const auto terrain = terrain_from_environment(loop);
   vio::thread_pool_t pool(2);
   const auto survey = co_await survey_from_environment(loop, pool);
   if (!survey)
-    std::println(stderr, "no heights: {}", survey.error());
+    std::println(stderr, "no scan: {}", survey.error());
   tessera::map_config_t looks;
+  looks.terrain = terrain.get();
   looks.survey = survey ? survey->get() : nullptr;
   auto map = tessera::map_t::create(loop, *gpu->device, *source, std::move(looks));
   if (!map)
@@ -522,8 +526,12 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     viewer_t viewer;
     viewer.painter = &painter;
     viewer.camera = options.camera;
-    viewer.heights = survey && *survey;
-    if (const char *whose = std::getenv("TESSERA_DEW_CREDIT"); whose && viewer.heights)
+    const bool scanned = survey && *survey;
+    viewer.heights = terrain || scanned;
+    viewer.relief = viewer.relief_first = scanned ? 0 : 2;
+    if (terrain)
+      viewer.credit += ", heights: Terrain Tiles";
+    if (const char *whose = std::getenv("TESSERA_DEW_CREDIT"); whose && scanned)
       viewer.credit += std::format(", {}", whose);
     vui::run_config_t config;
     gpu->lend(config);
@@ -555,10 +563,10 @@ int main(int argc, char **argv)
   options_t options;
   options.camera.center = tessera::to_world({argc > 1 ? std::atof(argv[1]) : 59.9115, argc > 2 ? std::atof(argv[2]) : 10.7450});
   options.camera.zoom = argc > 3 ? std::atof(argv[3]) : 13.5;
+  options.camera.pitch = argc > 5 ? std::atof(argv[5]) * std::numbers::pi / 180 : 0;
 #if defined(__EMSCRIPTEN__)
   options.camera = page::place(options.camera).value_or(options.camera);
 #endif
-  options.camera.pitch = argc > 5 ? std::atof(argv[5]) * std::numbers::pi / 180 : 0;
   options.limit = std::chrono::milliseconds(argc > 4 ? std::atoi(argv[4]) : 0);
   // A copy, since in a browser main() returns before any of it has run.
   return vio::run([options](vio::event_loop_t &loop) { return run(loop, options); });

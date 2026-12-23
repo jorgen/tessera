@@ -18,7 +18,7 @@
 
 namespace tessera
 {
-// What is shown of a survey.
+// What is shown of the heights.
 enum class relief_look_t : std::uint8_t
 {
   none,   // the map as if there were no heights
@@ -30,7 +30,9 @@ enum class relief_look_t : std::uint8_t
 struct map_config_t
 {
   style_t style = fjord_light();
-  // Where the heights are from, or null. It outlives the map.
+  // The ground of the whole world, such as make_http_source(loop, terrain_tiles()), or null. A survey
+  // goes before it where there is one. Both outlive the map.
+  tile_source_t *terrain = nullptr;
   survey_t *survey = nullptr;
   relief_look_t relief = relief_look_t::solid;
   int loads_most = 6;
