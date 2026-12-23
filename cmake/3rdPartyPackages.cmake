@@ -2,10 +2,10 @@
 # instead of a pin: -DCMDEP_SOURCE_DIR_VIO=<dir>, -DCMDEP_SOURCE_DIR_VUI=<dir>.
 
 # The event loop, coroutines, HTTPS and thread pool. The pin vui uses.
-CmDepFetchGit(vio 4e24c15
+CmDepFetchGit(vio 970715c
     https://github.com/jorgen/vio.git
-    4e24c1506dd3d4db9f7bcfc2d3ff4ab1ca86133f
-    SHA256=8e7848e76c53a07ada6e61ec8907ef0154ebc888519a5ce594697ba1ad5c9d62)
+    970715c3ddaf770fd16daae3904034eea880992f
+    SHA256=18eede357bfb16d10b81915424d18dd07ec55b768386ff0daa881c1bc936257c)
 
 # Declarations only: the loader is opened at run time, so no Vulkan SDK is needed.
 CmDepFetchPackage(vulkan_headers 1.4.350.1
@@ -27,18 +27,18 @@ CmDepFetchPackage(harfbuzz 15.1.0
 
 # The viewer's window and controls. The library does not use it.
 if(TESSERA_BUILD_VIEWER)
-    CmDepFetchGit(vui 7b6735c
+    CmDepFetchGit(vui 2577ac1
         https://github.com/jorgen/vui.git
-        7b6735ce9c63260810f5f64cc735d42bb68bdec9
-        SHA256=e2e0573a4d44f5b1031d37b45a81f2c0924decd3bccf8794a6479bc27ca039c7)
+        2577ac185ff528f6f36fc6c1d844478c14145f2e
+        SHA256=9dd343eb81c6d938097ac5fd03a99ad3d99bc54c708142478bb586778e521edf)
 endif()
 
 # Point clouds, for heights. It is under the AGPL, which this is not: so only where it is asked for.
 if(TESSERA_DEWFALL)
-    CmDepFetchGit(dewfall 3c0b3da
+    CmDepFetchGit(dewfall 2997b54
         https://github.com/jorgen/dewfall.git
-        3c0b3dabe8d0aba6617934dd90e9065d382b4dce
-        SHA256=02fedea9ce7bfb61d4344a6f6bcadc6dff0220298e2743c549e6d93ecba52f91)
+        2997b5444d7dd461a4107ffe96597691b2c4b932
+        SHA256=d0f66a669ec0b4e628c3c2902ef20fea27b6f0f2d2d83a1907c746d083d306b1)
 endif()
 
 # webgpu.h in a browser, over navigator.gpu: Dawn's package, the release vui uses.

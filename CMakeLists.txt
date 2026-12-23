@@ -20,7 +20,7 @@ option(TESSERA_BUILD_VIEWER "Build the viewer, which brings in vui for its windo
 option(TESSERA_DEWFALL "Heights out of a point cloud, by dewfall: what links tessera_dewfall is under the AGPL" OFF)
 option(TESSERA_FETCH_SLANG "Fetch a prebuilt slangc for the tessera_shaders target" OFF)
 
-set(CMDEP_TAG 756bee3072d1bf67e179b62a9635cdcdef5931e7)
+set(CMDEP_TAG bebc0c5c7084ef973c4540beff8e00a967cb2a6d)
 include(FetchContent)
 FetchContent_Declare(cmake-dep
     GIT_REPOSITORY https://github.com/jorgen/cmake-dep.git

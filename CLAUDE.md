@@ -6,9 +6,9 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 
 - `cmake -G Ninja -B build && cmake --build build && ./build/tessera_tests`. Windows: `vcvars64.bat`
   first.
-- Dependencies are in `cmake/3rdPartyPackages.cmake`. After changing them:
-  `cmdep -DEMSCRIPTEN=ON -DTESSERA_BUILD_VIEWER=ON -DTESSERA_BUILD_TESTS=ON lock` (without the three,
-  the lock leaves out emdawnwebgpu, vui and doctest). `-DCMDEP_SOURCE_DIR_VIO=<dir>` builds against a vio checkout.
+- Dependencies are in `cmake/3rdPartyPackages.cmake`. `cmdep update vui` moves vui to its newest
+  commit (`cmdep update <name> <version>` for an archive), and the lock with it. After changing the
+  file by hand: `cmdep lock`; it knows its options. `-DCMDEP_SOURCE_DIR_VIO=<dir>` builds against a vio checkout.
 - The shaders are one source, `src/shaders/map.slang`; what it compiles to for each API is committed
   as `src/shaders/map_*.h`. After changing it: configure with `-DTESSERA_FETCH_SLANG=ON` and build the
   target `tessera_shaders`, on Windows, since only it can make `map_dxbc.h`. Two branches that both
