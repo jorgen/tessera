@@ -55,12 +55,12 @@ CmDepLocked(vio
     REQUESTED_BY [==[.=4e24c15]==] [==[dewfall=47b2785]==] [==[vui=4e24c15]==])
 
 CmDepLocked(vui
-    VERSION [==[4de732c]==]
+    VERSION [==[7b6735c]==]
     GIT [==[https://github.com/jorgen/vui.git]==]
-    COMMIT 4de732c8c2d53dc8ceed0f181d9cdd54d8f23744
-    HASH SHA256=1fd4d79793984d56ac89928bd677f4bf7b30843aa0ced682ef82ae843031f5cf
+    COMMIT 7b6735ce9c63260810f5f64cc735d42bb68bdec9
+    HASH SHA256=e2e0573a4d44f5b1031d37b45a81f2c0924decd3bccf8794a6479bc27ca039c7
     DECLARED_BY .
-    REQUESTED_BY [==[.=4de732c]==])
+    REQUESTED_BY [==[.=7b6735c]==])
 
 CmDepLocked(vulkan_headers
     VERSION [==[1.4.350.1]==]

@@ -27,10 +27,10 @@ CmDepFetchPackage(harfbuzz 15.1.0
 
 # The viewer's window and controls. The library does not use it.
 if(TESSERA_BUILD_VIEWER)
-    CmDepFetchGit(vui 4de732c
+    CmDepFetchGit(vui 7b6735c
         https://github.com/jorgen/vui.git
-        4de732c8c2d53dc8ceed0f181d9cdd54d8f23744
-        SHA256=1fd4d79793984d56ac89928bd677f4bf7b30843aa0ced682ef82ae843031f5cf)
+        7b6735ce9c63260810f5f64cc735d42bb68bdec9
+        SHA256=e2e0573a4d44f5b1031d37b45a81f2c0924decd3bccf8794a6479bc27ca039c7)
 endif()
 
 # Point clouds, for heights. It is under the AGPL, which this is not: so only where it is asked for.
