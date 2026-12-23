@@ -31,6 +31,25 @@ the Dead Sea. `TESSERA_TERRAIN` takes another URL of such pictures, or `none` fo
 They are put together from the data of many, who are to be credited: `web/credits.html` names them, and
 is what the page links to.
 
+### A country's own
+
+Many countries give away better heights of their own. `tessera_heights` makes them into tiles, all in one
+[PMTiles](https://github.com/protomaps/PMTiles) file, which goes before the world's where it has any:
+
+```bash
+./build/tessera_heights --credit "© Kartverket" DTM10_UTM33.zip norway.pmtiles
+TESSERA_HEIGHTS=norway.pmtiles ./build/tessera_viewer 62.105 7.12 11.5
+```
+
+It reads GeoTIFFs of 32-bit floating point in a UTM zone, or a zip of them as it was downloaded; that one
+is all of Norway at 10 metres, from [høydedata.no](https://hoydedata.no). Towards the end of what there is
+the heights go over into the world's, so no edge shows. `--within` does a part of it, to try.
+
+`TESSERA_HEIGHTS` is a file, an `https://` address, or
+`s3://bucket/name?region=eu-north-1;anonymous=true`. Only the parts that are looked at are read, so any host
+will do that gives parts of files. A page has the address built in: `-DTESSERA_WEB_HEIGHTS=<address>`. On
+another host than the page's, that one has to allow it (CORS), with the header `Range`.
+
 ### Buildings and trees
 
 ![Oslo with its hills, buildings and trees](docs/heights.png)

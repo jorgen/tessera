@@ -41,6 +41,13 @@ if(TESSERA_DEWFALL)
         SHA256=d0f66a669ec0b4e628c3c2902ef20fea27b6f0f2d2d83a1907c746d083d306b1)
 endif()
 
+# Unpacks and packs for tessera_heights. The map itself does with FreeType's zlib.
+if(TESSERA_BUILD_TOOLS)
+    CmDepFetchPackage(libdeflate 1.27
+        https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.27.tar.gz
+        SHA256=ba2050017be82bac2b18b0bb0e27f1991fc2365cbe5ad5582e05371c617ab1cb)
+endif()
+
 # webgpu.h in a browser, over navigator.gpu: Dawn's package, the release vui uses.
 if(EMSCRIPTEN)
     CmDepFetchPackage(emdawnwebgpu v20261105.214757

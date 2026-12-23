@@ -53,6 +53,12 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 - The world's heights (`map_config_t::terrain`) are any `tile_source_t` of "terrarium" PNGs, read by
   `src/terrain.cpp`; FreeType's zlib unpacks them. A tile of ground takes them from the picture two zooms
   further out. With no survey in it a tile needs no parent, so those load in any order.
+- `make_layered_source` puts a country's own (`archive.h`, a PMTiles file) before the world's. How deep the
+  tiles go then differs from place to place, so `terrain_t` asks `zoom_most_at` first, and takes all of one
+  tile of ground from one zoom. The archive has to have mixed the world's in where it ends: the two only
+  meet without an edge because its outermost tiles are the world's at their sides.
+- `src/convert` makes such files (`tools/heights.cpp`), in a library of its own that no map needs. It needs
+  some 3 GB with 6 jobs. Windows' headers define `near` and `far`.
 - `relief_store_t::heights()` is of the last frame's tiles only. `map.cpp` adds the middle of the view
   (`heights_in`): without that, mountains above the camera could be all that is known, and nothing is seen.
 - `survey_t` is all the core knows of a point cloud. Dewfall is in `src/dewfall` alone, behind

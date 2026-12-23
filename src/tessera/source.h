@@ -22,6 +22,8 @@ public:
   virtual ~tile_source_t() = default;
   // The deepest zoom there are tiles for; past it they are drawn larger.
   [[nodiscard]] virtual int zoom_most() const noexcept = 0;
+  // The same of the one place that `tile` is. Not all sources go as deep everywhere; -1 is no tiles at all.
+  [[nodiscard]] virtual vio::task_t<std::expected<int, vio::error_t>> zoom_most_at(tile_id_t tile, vio::cancellation_t *cancel);
   // A tile's bytes as they are in the format, not compressed. Empty where there is no such tile.
   [[nodiscard]] virtual vio::task_t<std::expected<std::vector<std::byte>, vio::error_t>> fetch(tile_id_t id, vio::cancellation_t *cancel) = 0;
 };
@@ -46,6 +48,9 @@ struct http_source_config_t
 // Open Data on AWS, PNGs whose colours are heights. They are put together from the open data of many, who
 // are to be credited (README.md has the list). They have ground only: no buildings and no trees.
 [[nodiscard]] http_source_config_t terrain_tiles();
+
+// `over` where it has tiles, and `under` in all other places. Both outlive it.
+[[nodiscard]] std::unique_ptr<tile_source_t> make_layered_source(tile_source_t &over, tile_source_t &under);
 
 [[nodiscard]] std::unique_ptr<tile_source_t> make_http_source(vio::event_loop_t &loop, http_source_config_t config = {});
 } // namespace tessera

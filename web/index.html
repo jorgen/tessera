@@ -42,6 +42,8 @@
       tileWorker : 'tessera_worker.js?v=@VERSION@',
       print : (text) => console.log(text),
       printErr : (text) => console.warn(text),
+      // A country's own heights, before those of the world.
+      preRun : [() => { Module.ENV.TESSERA_HEIGHTS = '@HEIGHTS@'; }],
       onRuntimeInitialized : () => note.replaceChildren(),
       onAbort : (what) => wrong('The map stopped. Reload the page to start it again.', String(what)),
       failed : (why) => wrong('The map cannot be drawn: this browser gave no graphics device. Try a current Chrome, Edge or Safari, with hardware acceleration turned on.', why),

@@ -132,7 +132,11 @@ terrain_t::terrain_t(vio::event_loop_t &loop, tile_source_t &source, vio::thread
 
 vio::task_t<std::expected<std::shared_ptr<const land_t>, vio::error_t>> terrain_t::land(tile_id_t tile, vio::cancellation_t *cancel)
 {
-  const int zoom = std::clamp(tile.z - 2, 0, _source.zoom_most());
+  // All of one tile is from one zoom, the deepest there is where it stands.
+  const auto deepest = co_await _source.zoom_most_at(tile, cancel);
+  if (!deepest)
+    co_return std::unexpected(deepest.error());
+  const int zoom = std::clamp(tile.z - 2, 0, std::max(*deepest, 0));
   const int count = 1 << zoom;
   // In pixels of that zoom: where the first of the heights is, and how far it is to the next. A pixel's
   // height is that of its middle.

@@ -499,13 +499,14 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   if (const char *name = std::getenv("TESSERA_APPLICATION"))
     from.application = name;
   const auto source = tessera::make_http_source(loop, from);
-  const auto terrain = terrain_from_environment(loop);
+  const auto ground = co_await ground_from_environment(loop);
+  auto *const terrain = ground.source();
   vio::thread_pool_t pool(2);
   const auto survey = co_await survey_from_environment(loop, pool);
   if (!survey)
     std::println(stderr, "no scan: {}", survey.error());
   tessera::map_config_t looks;
-  looks.terrain = terrain.get();
+  looks.terrain = terrain;
   looks.survey = survey ? survey->get() : nullptr;
   auto map = tessera::map_t::create(loop, *gpu->device, *source, std::move(looks));
   if (!map)
@@ -530,7 +531,7 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     viewer.heights = terrain || scanned;
     viewer.relief = viewer.relief_first = scanned ? 0 : 2;
     if (terrain)
-      viewer.credit += ", heights: Terrain Tiles";
+      viewer.credit += ", heights: " + ground.credit();
     if (const char *whose = std::getenv("TESSERA_DEW_CREDIT"); whose && scanned)
       viewer.credit += std::format(", {}", whose);
     vui::run_config_t config;

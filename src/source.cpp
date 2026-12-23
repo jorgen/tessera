@@ -1,5 +1,6 @@
 #include "tessera/source.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
@@ -53,6 +54,41 @@ std::expected<std::vector<std::byte>, vio::error_t> tile_of(const vio::http::req
     return std::unexpected(vio::error_t{.code = -1, .msg = request.url + " answered " + std::to_string(response.status)});
   return to_bytes(response.body);
 }
+
+class layered_source_t final : public tile_source_t
+{
+public:
+  layered_source_t(tile_source_t &over, tile_source_t &under)
+    : _over(over)
+    , _under(under)
+  {
+  }
+
+  [[nodiscard]] int zoom_most() const noexcept override
+  {
+    return std::max(_over.zoom_most(), _under.zoom_most());
+  }
+
+  vio::task_t<std::expected<int, vio::error_t>> zoom_most_at(tile_id_t tile, vio::cancellation_t *cancel) override
+  {
+    auto zoom = co_await _over.zoom_most_at(tile, cancel);
+    if (zoom && *zoom < 0)
+      zoom = co_await _under.zoom_most_at(tile, cancel);
+    co_return zoom;
+  }
+
+  vio::task_t<std::expected<std::vector<std::byte>, vio::error_t>> fetch(tile_id_t id, vio::cancellation_t *cancel) override
+  {
+    auto tile = co_await _over.fetch(id, cancel);
+    if (tile && tile->empty())
+      tile = co_await _under.fetch(id, cancel);
+    co_return tile;
+  }
+
+private:
+  tile_source_t &_over;
+  tile_source_t &_under;
+};
 
 #if defined(__EMSCRIPTEN__)
 // The browser keeps what it fetches, as the server allows, so there is nothing to keep here.
@@ -176,6 +212,16 @@ private:
 };
 #endif
 } // namespace
+
+vio::task_t<std::expected<int, vio::error_t>> tile_source_t::zoom_most_at(tile_id_t, vio::cancellation_t *)
+{
+  co_return zoom_most();
+}
+
+std::unique_ptr<tile_source_t> make_layered_source(tile_source_t &over, tile_source_t &under)
+{
+  return std::make_unique<layered_source_t>(over, under);
+}
 
 http_source_config_t terrain_tiles()
 {

@@ -43,7 +43,7 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
   if (const char *url = std::getenv("TESSERA_TILES"))
     from.url = url;
   const auto source = tessera::make_http_source(loop, from);
-  const auto terrain = terrain_from_environment(loop);
+  const auto ground = co_await ground_from_environment(loop);
   vio::thread_pool_t pool(2);
   const auto survey = co_await survey_from_environment(loop, pool);
   if (!survey)
@@ -52,7 +52,7 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
     co_return 1;
   }
   tessera::map_config_t config;
-  config.terrain = terrain.get();
+  config.terrain = ground.source();
   config.survey = survey->get();
   config.relief = options.relief;
   config.style = options.style();

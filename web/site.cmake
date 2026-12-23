@@ -1,5 +1,5 @@
 # Puts the page beside its programs, with a version made of what they are:
-#   cmake -DSITE=<folder> -DSOURCE=<this folder> -P site.cmake
+#   cmake -DSITE=<folder> -DSOURCE=<this folder> [-DHEIGHTS=<address>] -P site.cmake
 set(all "")
 foreach(name tessera.js tessera.wasm tessera_worker.js tessera_worker.wasm)
     file(SHA256 "${SITE}/${name}" hash)

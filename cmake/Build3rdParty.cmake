@@ -16,6 +16,10 @@ macro(Build3rdParty)
         endforeach()
     endif()
 
+    if(TESSERA_BUILD_TOOLS)
+        CmDepAddPackage(libdeflate OPTIONS LIBDEFLATE_BUILD_SHARED_LIB=OFF LIBDEFLATE_BUILD_GZIP=OFF)
+    endif()
+
     add_library(tessera_freetype INTERFACE)
     add_library(tessera_harfbuzz INTERFACE)
     if(TARGET vui::freetype AND TARGET vui::harfbuzz)
