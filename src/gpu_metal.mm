@@ -1,6 +1,7 @@
 #include "tessera/gpu/metal.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -22,6 +23,7 @@ namespace
 {
 constexpr MTLPixelFormat target_format = MTLPixelFormatRGBA8Unorm_sRGB;
 constexpr NSUInteger target_samples = 4;
+constexpr MTLPixelFormat depth_format = MTLPixelFormatDepth32Float; // every Mac has it
 // The shaders have their constants at 0.
 constexpr NSUInteger constants_index = 0;
 constexpr NSUInteger vertices_index = 1;
@@ -53,6 +55,7 @@ struct canvas_t
 {
   id<MTLTexture> samples = nil;
   id<MTLTexture> picture = nil;
+  id<MTLTexture> depth = nil; // once it has shown a scene
   extent_t extent;
   bool drawn = false;
 };
@@ -102,24 +105,11 @@ public:
 #pragma clang diagnostic pop
     }
     NSError *error = nil;
-    id<MTLLibrary> library = [_device newLibraryWithSource:[NSString stringWithUTF8String:shaders::map_msl] options:options error:&error];
-    if (!library)
+    _library = [_device newLibraryWithSource:[NSString stringWithUTF8String:shaders::map_msl] options:options error:&error];
+    if (!_library)
       return failed("compiling the Metal shaders", error);
 
-    const attribute_t fill[] = {{MTLVertexFormatShort2, 0}};
-    const attribute_t line[] = {{MTLVertexFormatShort4, 0}, {MTLVertexFormatFloat, offsetof(line_segment_t, along)}};
-    const attribute_t glyph[] = {
-      {MTLVertexFormatFloat4, 0},
-      {MTLVertexFormatFloat4, offsetof(glyph_t, box)},
-      {MTLVertexFormatUShort4, offsetof(glyph_t, texels)},
-      {MTLVertexFormatUChar4Normalized, offsetof(glyph_t, color)},
-      {MTLVertexFormatFloat, offsetof(glyph_t, grow)},
-    };
-    if (auto made = make_pipeline(draw_type_t::fill, library, @"fill_vertex", @"fill_fragment", sizeof(fill_vertex_t), fill); !made)
-      return made;
-    if (auto made = make_pipeline(draw_type_t::line, library, @"line_vertex", @"line_fragment", sizeof(line_segment_t), line); !made)
-      return made;
-    if (auto made = make_pipeline(draw_type_t::glyph, library, @"glyph_vertex", @"glyph_fragment", sizeof(glyph_t), glyph); !made)
+    if (auto made = make_flat_pipelines(_pipelines, MTLPixelFormatInvalid); !made)
       return made;
 
     MTLSamplerDescriptor *sampler = [[MTLSamplerDescriptor alloc] init];
@@ -285,14 +275,14 @@ public:
 
   result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
-    if (!scene.empty())
-      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");
     @autoreleasepool
     {
       auto &canvas = it->second;
+      if (auto made = scene.empty() ? result_t<void>() : prepare(canvas, scene); !made)
+        return made;
       id<MTLCommandBuffer> commands = begin();
       if (!commands)
         return failed("commandBuffer");
@@ -303,10 +293,17 @@ public:
       pass.colorAttachments[0].loadAction = MTLLoadActionClear;
       pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
       pass.colorAttachments[0].clearColor = MTLClearColorMake(linear(background[0]) * background[3], linear(background[1]) * background[3], linear(background[2]) * background[3], background[3]);
+      if (!scene.empty())
+      {
+        pass.depthAttachment.texture = canvas.depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = 1;
+      }
       id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
       if (!encoder)
         return failed("renderCommandEncoderWithDescriptor");
-      const auto drawn = encode(encoder, canvas.extent, draws);
+      const auto drawn = encode(encoder, canvas.extent, scene, draws);
       [encoder endEncoding];
       canvas.drawn = true;
       // They were for this frame. The command buffer holds what they are in.
@@ -459,15 +456,94 @@ private:
     return {};
   }
 
+  // ---- scenes
+
+  // What a target needs to show a scene, and that those it shows can be shown.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene)
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second.drawn || &it->second == &canvas)
+        return std::unexpected("ground with no picture");
+    }
+    if (!canvas.depth)
+      canvas.depth = make_texture(canvas.extent, depth_format, MTLTextureUsageRenderTarget, target_samples);
+    if (!canvas.depth)
+      return failed("newTextureWithDescriptor");
+    if (_hiding)
+      return {};
+    // Now and not in open(), so that a map with no heights starts as fast as it would without.
+    if (auto made = make_flat_pipelines(_over_pipelines, depth_format); !made)
+      return made;
+    if (auto made = make_scene_pipelines(); !made)
+      return made;
+    MTLDepthStencilDescriptor *info = [[MTLDepthStencilDescriptor alloc] init];
+    info.depthCompareFunction = MTLCompareFunctionAlways;
+    info.depthWriteEnabled = NO;
+    _over = [_device newDepthStencilStateWithDescriptor:info];
+    info.depthCompareFunction = MTLCompareFunctionLessEqual;
+    info.depthWriteEnabled = YES;
+    _hiding = _over ? [_device newDepthStencilStateWithDescriptor:info] : nil;
+    if (!_hiding)
+      return failed("newDepthStencilStateWithDescriptor");
+    return {};
+  }
+
+  result_t<void> encode_scene(id<MTLRenderCommandEncoder> encoder, std::span<const scene_draw_t> scene)
+  {
+    [encoder setDepthStencilState:_hiding];
+    std::optional<scene_type_t> bound;
+    for (const auto &part : scene)
+    {
+      if (part.count == 0)
+        continue;
+      const auto vertices = _buffers.find(part.vertices.id);
+      if (vertices == _buffers.end())
+        return std::unexpected("part of a scene from a buffer that is not there");
+      if (bound != part.type)
+      {
+        [encoder setRenderPipelineState:_scene_pipelines[std::size_t(part.type)]];
+        bound = part.type;
+      }
+      [encoder setVertexBytes:&part.constants length:sizeof(part.constants) atIndex:constants_index];
+      [encoder setFragmentBytes:&part.constants length:sizeof(part.constants) atIndex:constants_index];
+      const bool point = part.type == scene_type_t::point;
+      [encoder setVertexBuffer:vertices->second.buffer offset:vertices->second.offset + (point ? sizeof(solid_vertex_t) * part.first : 0) atIndex:vertices_index];
+      if (point)
+      {
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:part.count];
+        continue;
+      }
+      const auto indices = _buffers.find(part.indices.id);
+      if (indices == _buffers.end())
+        return std::unexpected("part of a scene with no indices");
+      if (part.type == scene_type_t::ground)
+        [encoder setFragmentTexture:_canvases.find(part.picture.id)->second.picture atIndex:0];
+      [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                          indexCount:part.count
+                           indexType:MTLIndexTypeUInt32
+                         indexBuffer:indices->second.buffer
+                   indexBufferOffset:indices->second.offset + sizeof(std::uint32_t) * part.first];
+    }
+    [encoder setDepthStencilState:_over];
+    return {};
+  }
+
   // ---- drawing
 
-  result_t<void> encode(id<MTLRenderCommandEncoder> encoder, extent_t extent, std::span<const draw_t> draws)
+  result_t<void> encode(id<MTLRenderCommandEncoder> encoder, extent_t extent, std::span<const scene_draw_t> scene, std::span<const draw_t> draws)
   {
     [encoder setViewport:MTLViewport{0, 0, double(extent.width), double(extent.height), 0, 1}];
     [encoder setVertexTexture:_blank atIndex:0];
     [encoder setVertexSamplerState:_sampler atIndex:0];
     [encoder setFragmentTexture:_blank atIndex:0];
     [encoder setFragmentSamplerState:_sampler atIndex:0];
+    if (auto drawn = scene.empty() ? result_t<void>() : encode_scene(encoder, scene); !drawn)
+      return drawn;
+    const auto &pipelines = scene.empty() ? _pipelines : _over_pipelines;
     std::optional<draw_type_t> bound;
     for (const auto &draw : draws)
     {
@@ -478,7 +554,7 @@ private:
         return std::unexpected("a draw from a buffer that is not there");
       if (bound != draw.type)
       {
-        [encoder setRenderPipelineState:_pipelines[std::size_t(draw.type)]];
+        [encoder setRenderPipelineState:pipelines[std::size_t(draw.type)]];
         bound = draw.type;
       }
       auto constants = draw.constants;
@@ -512,7 +588,43 @@ private:
     return {};
   }
 
-  result_t<void> make_pipeline(draw_type_t type, id<MTLLibrary> library, NSString *vertex, NSString *fragment, NSUInteger stride, std::span<const attribute_t> attributes)
+  // `depth` is the format of the depth buffer of the passes they are for: a pipeline is only good for
+  // passes with the same.
+  result_t<void> make_flat_pipelines(std::span<id<MTLRenderPipelineState>, 3> into, MTLPixelFormat depth)
+  {
+    const attribute_t fill[] = {{MTLVertexFormatShort2, 0}};
+    const attribute_t line[] = {{MTLVertexFormatShort4, 0}, {MTLVertexFormatFloat, offsetof(line_segment_t, along)}};
+    const attribute_t glyph[] = {
+      {MTLVertexFormatFloat4, 0},
+      {MTLVertexFormatFloat4, offsetof(glyph_t, box)},
+      {MTLVertexFormatUShort4, offsetof(glyph_t, texels)},
+      {MTLVertexFormatUChar4Normalized, offsetof(glyph_t, color)},
+      {MTLVertexFormatFloat, offsetof(glyph_t, grow)},
+    };
+    if (auto made = make_pipeline(into[0], depth, @"fill_vertex", @"fill_fragment", MTLVertexStepFunctionPerVertex, sizeof(fill_vertex_t), fill); !made)
+      return made;
+    if (auto made = make_pipeline(into[1], depth, @"line_vertex", @"line_fragment", MTLVertexStepFunctionPerInstance, sizeof(line_segment_t), line); !made)
+      return made;
+    return make_pipeline(into[2], depth, @"glyph_vertex", @"glyph_fragment", MTLVertexStepFunctionPerInstance, sizeof(glyph_t), glyph);
+  }
+
+  result_t<void> make_scene_pipelines()
+  {
+    const attribute_t solid[] = {
+      {MTLVertexFormatShort2, 0},
+      {MTLVertexFormatFloat, offsetof(solid_vertex_t, z)},
+      {MTLVertexFormatUChar4Normalized, offsetof(solid_vertex_t, look)},
+    };
+    constexpr NSUInteger stride = sizeof(solid_vertex_t);
+    if (auto made = make_pipeline(_scene_pipelines[0], depth_format, @"ground_vertex", @"ground_fragment", MTLVertexStepFunctionPerVertex, stride, solid); !made)
+      return made;
+    if (auto made = make_pipeline(_scene_pipelines[1], depth_format, @"solid_vertex", @"solid_fragment", MTLVertexStepFunctionPerVertex, stride, solid); !made)
+      return made;
+    return make_pipeline(_scene_pipelines[2], depth_format, @"point_vertex", @"point_fragment", MTLVertexStepFunctionPerInstance, stride, solid);
+  }
+
+  result_t<void> make_pipeline(id<MTLRenderPipelineState> __strong &into, MTLPixelFormat depth, NSString *vertex, NSString *fragment, MTLVertexStepFunction step, NSUInteger stride,
+                               std::span<const attribute_t> attributes)
   {
     MTLVertexDescriptor *vertices = [MTLVertexDescriptor vertexDescriptor];
     for (NSUInteger i = 0; i < attributes.size(); ++i)
@@ -522,16 +634,17 @@ private:
       vertices.attributes[i].bufferIndex = vertices_index;
     }
     vertices.layouts[vertices_index].stride = stride;
-    vertices.layouts[vertices_index].stepFunction = type == draw_type_t::fill ? MTLVertexStepFunctionPerVertex : MTLVertexStepFunctionPerInstance;
+    vertices.layouts[vertices_index].stepFunction = step;
     vertices.layouts[vertices_index].stepRate = 1;
 
     MTLRenderPipelineDescriptor *info = [[MTLRenderPipelineDescriptor alloc] init];
-    info.vertexFunction = [library newFunctionWithName:vertex];
-    info.fragmentFunction = [library newFunctionWithName:fragment];
+    info.vertexFunction = [_library newFunctionWithName:vertex];
+    info.fragmentFunction = [_library newFunctionWithName:fragment];
     if (!info.vertexFunction || !info.fragmentFunction)
       return std::unexpected("the Metal shaders are not all there");
     info.vertexDescriptor = vertices;
     info.rasterSampleCount = target_samples;
+    info.depthAttachmentPixelFormat = depth;
     // Colour is premultiplied and linear; the sRGB format encodes it.
     MTLRenderPipelineColorAttachmentDescriptor *color = info.colorAttachments[0];
     color.pixelFormat = target_format;
@@ -543,19 +656,27 @@ private:
     color.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     color.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     NSError *error = nil;
-    _pipelines[std::size_t(type)] = [_device newRenderPipelineStateWithDescriptor:info error:&error];
-    if (!_pipelines[std::size_t(type)])
+    into = [_device newRenderPipelineStateWithDescriptor:info error:&error];
+    if (!into)
       return failed("making a Metal pipeline", error);
     return {};
   }
 
   id<MTLDevice> _device = nil;
   id<MTLCommandQueue> _queue = nil;
-  id<MTLRenderPipelineState> _pipelines[3] = {};
+  id<MTLLibrary> _library = nil;
+  // By draw_type_t, on the map alone and over a scene; and by scene_type_t.
+  std::array<id<MTLRenderPipelineState>, 3> _pipelines = {};
+  std::array<id<MTLRenderPipelineState>, 3> _over_pipelines = {};
+  std::array<id<MTLRenderPipelineState>, 3> _scene_pipelines = {};
+  // For the parts of a scene, and for what is drawn over them.
+  id<MTLDepthStencilState> _hiding = nil;
+  id<MTLDepthStencilState> _over = nil;
   id<MTLSamplerState> _sampler = nil;
   id<MTLTexture> _blank = nil;
 
-  slot_t _slots[3];
+  // A frame of a map with heights is some submissions, and the CPU should not have to wait for its own.
+  slot_t _slots[8];
   std::size_t _current = 0;
   id<MTLCommandBuffer> _commands = nil;
 

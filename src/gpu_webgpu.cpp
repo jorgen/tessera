@@ -23,6 +23,7 @@ namespace
 {
 constexpr WGPUTextureFormat target_format = WGPUTextureFormat_RGBA8UnormSrgb;
 constexpr std::uint32_t target_samples = 4;
+constexpr WGPUTextureFormat depth_format = WGPUTextureFormat_Depth32Float; // every device has it
 // A dynamic offset is a multiple of this on every device, unless one with a smaller is asked for.
 constexpr std::uint64_t constants_stride = 256;
 
@@ -118,7 +119,21 @@ struct canvas_t
   image_view_t samples_view;
   image_t picture;
   image_view_t picture_view;
+  // Once it has shown a scene.
+  image_t depth;
+  image_view_t depth_view;
+  // Once a scene has shown it: `picture`, for a shader. With the constants' buffer, as a glyph's.
+  group_t group;
   extent_t extent;
+  bool drawn = false;
+};
+
+// What a pipeline does with a pass's depth. One is only good for passes that have it, or have not.
+enum class depth_t : std::uint8_t
+{
+  none,
+  ignored,
+  tested,
 };
 
 class webgpu_impl_t final : public webgpu_device_t
@@ -290,6 +305,8 @@ public:
       return;
     // The picture may be shown still, so that one goes when its last view does.
     wgpuTextureDestroy(it->second.samples.get());
+    if (it->second.depth)
+      wgpuTextureDestroy(it->second.depth.get());
     _canvases.erase(it);
   }
 
@@ -309,15 +326,15 @@ public:
 
   result_t<void> render(target_t target, const std::array<float, 4> &background, std::span<const scene_draw_t> scene, std::span<const draw_t> draws) override
   {
-    if (!scene.empty())
-      return std::unexpected("this backend draws no scenes yet");
     const auto it = _canvases.find(target.id);
     if (it == _canvases.end())
       return std::unexpected("no such target");
     if (lost())
       return std::unexpected("the WebGPU device was lost");
-    const auto &canvas = it->second;
-    if (auto sent = send_constants(canvas.extent, draws); !sent)
+    auto &canvas = it->second;
+    if (auto made = scene.empty() ? result_t<void>() : prepare(canvas, scene); !made)
+      return made;
+    if (auto sent = send_constants(canvas.extent, scene, draws); !sent)
       return sent;
 
     const auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
@@ -331,15 +348,25 @@ public:
     WGPURenderPassDescriptor info{};
     info.colorAttachmentCount = 1;
     info.colorAttachments = &attachment;
+    WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    depth.view = canvas.depth_view.get();
+    depth.depthLoadOp = WGPULoadOp_Clear;
+    depth.depthStoreOp = WGPUStoreOp_Discard;
+    depth.depthClearValue = 1;
+    if (!scene.empty())
+      info.depthStencilAttachment = &depth;
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(_device, nullptr);
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &info);
-    const auto recorded = record(pass, draws);
+    auto recorded = record_scene(pass, scene);
+    if (recorded)
+      recorded = record(pass, scene.empty() ? _pipelines : _over_pipelines, scene.size(), draws);
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
     wgpuCommandEncoderRelease(encoder);
     wgpuQueueSubmit(_queue.get(), 1, &commands);
     wgpuCommandBufferRelease(commands);
+    canvas.drawn = true;
 
     // They were for this frame.
     for (const auto id : _transients)
@@ -401,10 +428,12 @@ private:
     }
   }
 
-  // Every call into the browser costs more than the bytes it takes, so all of them go in one.
-  result_t<void> send_constants(extent_t extent, std::span<const draw_t> draws)
+  // Every call into the browser costs more than the bytes it takes, so all of them go in one: the
+  // scene's first.
+  result_t<void> send_constants(extent_t extent, std::span<const scene_draw_t> scene, std::span<const draw_t> draws)
   {
-    const std::uint64_t size = std::max<std::uint64_t>(draws.size(), 1) * constants_stride;
+    const std::size_t count = scene.size() + draws.size();
+    const std::uint64_t size = std::max<std::uint64_t>(count, 1) * constants_stride;
     if (size > _constants_size)
     {
       std::uint64_t larger = std::max<std::uint64_t>(_constants_size, 256 * constants_stride);
@@ -420,24 +449,115 @@ private:
       _blank.group = {};
       for (auto &[id, texture] : _textures)
         texture.group = {};
+      for (auto &[id, canvas] : _canvases)
+        canvas.group = {};
     }
-    if (draws.empty())
+    if (count == 0)
       return {};
-    _staged.resize(draws.size() * constants_stride);
-    for (std::size_t i = 0; i < draws.size(); ++i)
+    _staged.resize(count * constants_stride);
+    auto *to = _staged.data();
+    for (const auto &part : scene)
     {
-      auto constants = draws[i].constants;
+      std::memcpy(to, &part.constants, sizeof(part.constants));
+      to += constants_stride;
+    }
+    for (const auto &draw : draws)
+    {
+      auto constants = draw.constants;
       constants.target[0] = float(extent.width);
       constants.target[1] = float(extent.height);
-      std::memcpy(_staged.data() + i * constants_stride, &constants, sizeof(constants));
+      std::memcpy(to, &constants, sizeof(constants));
+      to += constants_stride;
     }
     wgpuQueueWriteBuffer(_queue.get(), _constants.get(), 0, _staged.data(), _staged.size());
     return {};
   }
 
+  // ---- scenes
+
+  // What a target needs to show a scene, and that those it shows can be shown.
+  result_t<void> prepare(canvas_t &canvas, std::span<const scene_draw_t> scene)
+  {
+    for (const auto &part : scene)
+    {
+      if (part.type != scene_type_t::ground)
+        continue;
+      const auto it = _canvases.find(part.picture.id);
+      if (it == _canvases.end() || !it->second.drawn || &it->second == &canvas)
+        return std::unexpected("ground with no picture");
+    }
+    if (!canvas.depth)
+    {
+      auto depth = make_image(canvas.extent, depth_format, target_samples, WGPUTextureUsage_RenderAttachment);
+      if (!depth)
+        return std::unexpected(depth.error());
+      canvas.depth = std::move(*depth);
+      canvas.depth_view = image_view_t(wgpuTextureCreateView(canvas.depth.get(), nullptr));
+    }
+    if (_scene_pipelines[0])
+      return {};
+    // Now and not in open(), so that a map with no heights starts as fast as it would without.
+    if (auto made = make_flat_pipelines(_over_pipelines, depth_t::ignored); !made)
+      return made;
+    return make_scene_pipelines();
+  }
+
+  result_t<void> record_scene(WGPURenderPassEncoder pass, std::span<const scene_draw_t> scene)
+  {
+    std::optional<scene_type_t> bound;
+    buffer_t vertices;
+    buffer_t indices;
+    for (std::size_t i = 0; i < scene.size(); ++i)
+    {
+      const auto &part = scene[i];
+      if (part.count == 0)
+        continue;
+      if (bound != part.type)
+      {
+        wgpuRenderPassEncoderSetPipeline(pass, _scene_pipelines[std::size_t(part.type)].get());
+        bound = part.type;
+      }
+      if (!part.vertices || vertices != part.vertices)
+      {
+        const auto it = _buffers.find(part.vertices.id);
+        if (it == _buffers.end())
+          return std::unexpected("part of a scene from a buffer that is not there");
+        wgpuRenderPassEncoderSetVertexBuffer(pass, 0, it->second.buffer, it->second.offset, it->second.size);
+        vertices = part.vertices;
+      }
+      const bool point = part.type == scene_type_t::point;
+      if (!point && (!part.indices || indices != part.indices))
+      {
+        const auto it = _buffers.find(part.indices.id);
+        if (it == _buffers.end())
+          return std::unexpected("part of a scene with no indices");
+        wgpuRenderPassEncoderSetIndexBuffer(pass, it->second.buffer, WGPUIndexFormat_Uint32, it->second.offset, it->second.size);
+        indices = part.indices;
+      }
+      WGPUBindGroup group = nullptr;
+      if (part.type == scene_type_t::ground)
+      {
+        auto &shown = _canvases.find(part.picture.id)->second;
+        group = group_of(shown.picture_view, shown.group);
+      }
+      else
+      {
+        group = group_of(_blank.view, _blank.group);
+      }
+      const auto offset = std::uint32_t(i * constants_stride);
+      wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 1, &offset);
+      if (point)
+        wgpuRenderPassEncoderDraw(pass, 6, part.count, 0, part.first);
+      else
+        wgpuRenderPassEncoderDrawIndexed(pass, part.count, 1, part.first, 0, 0);
+    }
+    return {};
+  }
+
   // ---- drawing
 
-  result_t<void> record(WGPURenderPassEncoder pass, std::span<const draw_t> draws)
+  // The constants of the first draw are the `before`th.
+  result_t<void> record(WGPURenderPassEncoder pass, std::span<const pipeline_t, 3> pipelines, std::size_t before, std::span<const draw_t> draws)
   {
     std::optional<draw_type_t> bound;
     buffer_t vertices;
@@ -457,7 +577,7 @@ private:
       }
       if (bound != draw.type)
       {
-        wgpuRenderPassEncoderSetPipeline(pass, _pipelines[std::size_t(draw.type)].get());
+        wgpuRenderPassEncoderSetPipeline(pass, pipelines[std::size_t(draw.type)].get());
         bound = draw.type;
       }
       if (vertices != draw.vertices)
@@ -476,8 +596,8 @@ private:
         wgpuRenderPassEncoderSetIndexBuffer(pass, it->second.buffer, WGPUIndexFormat_Uint32, it->second.offset, it->second.size);
         indices = draw.indices;
       }
-      const auto offset = std::uint32_t(i * constants_stride);
-      wgpuRenderPassEncoderSetBindGroup(pass, 0, group_of(*texture), 1, &offset);
+      const auto offset = std::uint32_t((before + i) * constants_stride);
+      wgpuRenderPassEncoderSetBindGroup(pass, 0, group_of(texture->view, texture->group), 1, &offset);
       if (draw.type == draw_type_t::fill)
         wgpuRenderPassEncoderDrawIndexed(pass, draw.count, 1, draw.first, 0, 0);
       else
@@ -486,13 +606,14 @@ private:
     return {};
   }
 
-  WGPUBindGroup group_of(glyph_texture_t &texture)
+  // `group`, made if it is not there: `view` and the constants.
+  WGPUBindGroup group_of(const image_view_t &view, group_t &group)
   {
-    if (!texture.group)
+    if (!group)
     {
       WGPUBindGroupEntry entries[3]{};
       entries[0].binding = 0;
-      entries[0].textureView = texture.view.get();
+      entries[0].textureView = view.get();
       entries[1].binding = 1;
       entries[1].sampler = _sampler.get();
       entries[2].binding = 2;
@@ -502,9 +623,9 @@ private:
       info.layout = _group_layout.get();
       info.entryCount = std::size(entries);
       info.entries = entries;
-      texture.group = group_t(wgpuDeviceCreateBindGroup(_device, &info));
+      group = group_t(wgpuDeviceCreateBindGroup(_device, &info));
     }
-    return texture.group.get();
+    return group.get();
   }
 
   // ---- pictures
@@ -584,10 +705,14 @@ private:
     WGPUShaderModuleDescriptor compiled{};
     compiled.nextInChain = &source.chain;
     compiled.label = view_of("map.slang");
-    const module_t module(wgpuDeviceCreateShaderModule(_device, &compiled));
-    if (!_sampler || !_group_layout || !_layout || !module)
+    _module = module_t(wgpuDeviceCreateShaderModule(_device, &compiled));
+    if (!_sampler || !_group_layout || !_layout || !_module)
       return std::unexpected("WebGPU made no pipeline layout");
+    return make_flat_pipelines(_pipelines, depth_t::none);
+  }
 
+  result_t<void> make_flat_pipelines(std::span<pipeline_t, 3> into, depth_t depth)
+  {
     const WGPUVertexAttribute fill[] = {{nullptr, WGPUVertexFormat_Sint16x2, 0, 0}};
     const WGPUVertexAttribute line[] = {
       {nullptr, WGPUVertexFormat_Sint16x4, 0, 0},
@@ -600,47 +725,73 @@ private:
       {nullptr, WGPUVertexFormat_Unorm8x4, offsetof(glyph_t, color), 3},
       {nullptr, WGPUVertexFormat_Float32, offsetof(glyph_t, grow), 4},
     };
-    const auto make = [&](draw_type_t type, const char *vertex, const char *fragment, std::uint64_t stride, std::span<const WGPUVertexAttribute> attributes)
-    {
-      WGPUVertexBufferLayout buffer{};
-      buffer.stepMode = type == draw_type_t::fill ? WGPUVertexStepMode_Vertex : WGPUVertexStepMode_Instance;
-      buffer.arrayStride = stride;
-      buffer.attributeCount = attributes.size();
-      buffer.attributes = attributes.data();
-      // Colour is premultiplied and linear; the sRGB format encodes it.
-      WGPUBlendState blend{};
-      blend.color = {WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha};
-      blend.alpha = blend.color;
-      WGPUColorTargetState color{};
-      color.format = target_format;
-      color.blend = &blend;
-      color.writeMask = WGPUColorWriteMask_All;
-      WGPUFragmentState shading{};
-      shading.module = module.get();
-      shading.entryPoint = view_of(fragment);
-      shading.targetCount = 1;
-      shading.targets = &color;
-      WGPURenderPipelineDescriptor info{};
-      info.label = view_of(vertex);
-      info.layout = _layout.get();
-      info.vertex.module = module.get();
-      info.vertex.entryPoint = view_of(vertex);
-      info.vertex.bufferCount = 1;
-      info.vertex.buffers = &buffer;
-      info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
-      info.primitive.frontFace = WGPUFrontFace_CCW;
-      info.primitive.cullMode = WGPUCullMode_None;
-      info.multisample.count = target_samples;
-      info.multisample.mask = 0xffffffff;
-      info.fragment = &shading;
-      auto &pipeline = _pipelines[std::size_t(type)];
-      pipeline = pipeline_t(wgpuDeviceCreateRenderPipeline(_device, &info));
-      return bool(pipeline);
+    into[0] = make_pipeline(depth, "fill_vertex", "fill_fragment", WGPUVertexStepMode_Vertex, sizeof(fill_vertex_t), fill);
+    into[1] = make_pipeline(depth, "line_vertex", "line_fragment", WGPUVertexStepMode_Instance, sizeof(line_segment_t), line);
+    into[2] = make_pipeline(depth, "glyph_vertex", "glyph_fragment", WGPUVertexStepMode_Instance, sizeof(glyph_t), glyph);
+    return made(into);
+  }
+
+  result_t<void> make_scene_pipelines()
+  {
+    const WGPUVertexAttribute solid[] = {
+      {nullptr, WGPUVertexFormat_Sint16x2, 0, 0},
+      {nullptr, WGPUVertexFormat_Float32, offsetof(solid_vertex_t, z), 1},
+      {nullptr, WGPUVertexFormat_Unorm8x4, offsetof(solid_vertex_t, look), 2},
     };
-    if (!make(draw_type_t::fill, "fill_vertex", "fill_fragment", sizeof(fill_vertex_t), fill) || !make(draw_type_t::line, "line_vertex", "line_fragment", sizeof(line_segment_t), line) ||
-        !make(draw_type_t::glyph, "glyph_vertex", "glyph_fragment", sizeof(glyph_t), glyph))
+    constexpr auto stride = sizeof(solid_vertex_t);
+    _scene_pipelines[0] = make_pipeline(depth_t::tested, "ground_vertex", "ground_fragment", WGPUVertexStepMode_Vertex, stride, solid);
+    _scene_pipelines[1] = make_pipeline(depth_t::tested, "solid_vertex", "solid_fragment", WGPUVertexStepMode_Vertex, stride, solid);
+    _scene_pipelines[2] = make_pipeline(depth_t::tested, "point_vertex", "point_fragment", WGPUVertexStepMode_Instance, stride, solid);
+    return made(_scene_pipelines);
+  }
+
+  static result_t<void> made(std::span<const pipeline_t, 3> pipelines)
+  {
+    if (!std::ranges::all_of(pipelines, [](const pipeline_t &pipeline) { return bool(pipeline); }))
       return std::unexpected("WebGPU made no pipeline");
     return {};
+  }
+
+  pipeline_t make_pipeline(depth_t depth, const char *vertex, const char *fragment, WGPUVertexStepMode step, std::uint64_t stride, std::span<const WGPUVertexAttribute> attributes)
+  {
+    WGPUVertexBufferLayout buffer{};
+    buffer.stepMode = step;
+    buffer.arrayStride = stride;
+    buffer.attributeCount = attributes.size();
+    buffer.attributes = attributes.data();
+    // Colour is premultiplied and linear; the sRGB format encodes it.
+    WGPUBlendState blend{};
+    blend.color = {WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha};
+    blend.alpha = blend.color;
+    WGPUColorTargetState color{};
+    color.format = target_format;
+    color.blend = &blend;
+    color.writeMask = WGPUColorWriteMask_All;
+    WGPUFragmentState shading{};
+    shading.module = _module.get();
+    shading.entryPoint = view_of(fragment);
+    shading.targetCount = 1;
+    shading.targets = &color;
+    WGPURenderPipelineDescriptor info{};
+    info.label = view_of(vertex);
+    info.layout = _layout.get();
+    info.vertex.module = _module.get();
+    info.vertex.entryPoint = view_of(vertex);
+    info.vertex.bufferCount = 1;
+    info.vertex.buffers = &buffer;
+    info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    info.primitive.frontFace = WGPUFrontFace_CCW;
+    info.primitive.cullMode = WGPUCullMode_None;
+    info.multisample.count = target_samples;
+    info.multisample.mask = 0xffffffff;
+    info.fragment = &shading;
+    WGPUDepthStencilState hiding = WGPU_DEPTH_STENCIL_STATE_INIT;
+    hiding.format = depth_format;
+    hiding.depthWriteEnabled = depth == depth_t::tested ? WGPUOptionalBool_True : WGPUOptionalBool_False;
+    hiding.depthCompare = depth == depth_t::tested ? WGPUCompareFunction_LessEqual : WGPUCompareFunction_Always;
+    if (depth != depth_t::none)
+      info.depthStencil = &hiding;
+    return pipeline_t(wgpuDeviceCreateRenderPipeline(_device, &info));
   }
 
   core_t _core;
@@ -667,7 +818,11 @@ private:
   sampler_t _sampler;
   group_layout_t _group_layout;
   layout_t _layout;
+  module_t _module;
+  // By draw_type_t, on the map alone and over a scene; and by scene_type_t.
   pipeline_t _pipelines[3];
+  pipeline_t _over_pipelines[3];
+  pipeline_t _scene_pipelines[3];
   glyph_texture_t _blank;
 };
 
