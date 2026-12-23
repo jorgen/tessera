@@ -28,7 +28,9 @@ public:
 };
 
 // On a context the program has, which is current now and at every call after, the destructor too.
-// Every call sets the state it needs and puts none back.
+// Every call sets the state it needs and puts none back. If that context goes first, as one does with
+// its window, calls fail and the destructor has nothing left to do; GLX's cannot be told to be gone, so
+// there the device goes before the context.
 [[nodiscard]] result_t<std::unique_ptr<gl_device_t>> create_gl_device(gl_get_proc_t get_proc);
 // With a context of its own and no window: WGL on Windows, EGL on Linux. It makes that context
 // current when it is called.

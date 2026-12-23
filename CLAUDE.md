@@ -18,6 +18,8 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   tests; without it the GPU tests run on every one this build has.
 - `TESSERA_VULKAN_VALIDATE=1` turns on Vulkan validation where the layer is installed. With
   `ghcr.io/jorgen/vio-ci`, install `vulkan-validationlayers` and set `VK_ICD_FILENAMES` to lavapipe's.
+- `TESSERA_GL_DEBUG=1` prints what the GL driver has to say. The Metal backend has never been compiled
+  on a Mac: only against declarations written by hand.
 - The tests use no network (`test/tile_writer.h` writes their tiles); the GPU tests pass with a
   message where there is no Vulkan device.
 
