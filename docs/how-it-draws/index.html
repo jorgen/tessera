@@ -40,7 +40,7 @@ table{border-collapse:collapse;width:100%;max-width:760px}td{padding:9px 12px 9p
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g fill="var(--box)" stroke="currentColor" stroke-width="1.5"><rect x="10" y="30" width="150" height="70" rx="6"/><rect x="215" y="30" width="150" height="70" rx="6" fill="var(--sea)" stroke="var(--hot)" stroke-width="3"/><rect x="420" y="30" width="150" height="70" rx="6"/><rect x="625" y="30" width="150" height="70" rx="6"/><rect x="830" y="30" width="140" height="70" rx="6"/></g>
 <g text-anchor="middle" font-size="17" font-weight="600"><text x="85" y="60">Display</text><text x="290" y="60">GPU device</text><text x="495" y="60">Map</text><text x="700" y="60">Window</text><text x="900" y="60">First frame</text></g>
-<g text-anchor="middle" font-size="14"><text x="85" y="82">vui</text><text x="290" y="82">tessera, Vulkan</text><text x="495" y="82">fonts, tile source</text><text x="700" y="82">vui</text><text x="900" y="82">no tiles yet</text></g>
+<g text-anchor="middle" font-size="14"><text x="85" y="82">vui</text><text x="290" y="82">tessera</text><text x="495" y="82">fonts, tile source</text><text x="700" y="82">vui</text><text x="900" y="82">no tiles yet</text></g>
 <g stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#a)"><path d="M160 65H211"/><path d="M365 65H416"/><path d="M570 65H621"/><path d="M775 65H826"/></g>
 <path d="M290 100V165H700V106" fill="none" stroke="var(--hot)" stroke-width="3" marker-end="url(#a)"/><text x="495" y="190" text-anchor="middle" font-size="16" fill="var(--hot)" style="fill:var(--hot)">lends the device</text>
 </svg></div></figure>
@@ -76,7 +76,7 @@ table{border-collapse:collapse;width:100%;max-width:760px}td{padding:9px 12px 9p
 <section>
 <h2>Big shapes are halved first</h2>
 <div class="two"><figure><img src="wood.jpg" width="1400" height="1400" alt="One wood split into 403 boxes"></figure><div>
-<p>This is one wood. Whole, a shape like it took minutes to cut.</p><p>So we halve it until no piece has more than 1,500 points. That gives 403 pieces and 216,063 triangles, and the whole tile now takes about 1.5 seconds.</p><p>Then we check each piece: do the triangles cover as much ground as the shape? If not, we halve it again. The knots of tiny boxes are where that happened, or where points crowd.</p></div></div>
+<p>This is one wood. Whole, a shape like it took minutes to cut.</p><p>So we halve it until the pieces are small. Here they have at most 1,500 points, which gives 403 pieces and 216,063 triangles. Today the limit is 200: smaller pieces cut faster, and no tile we have tried takes more than 0.2 seconds.</p><p>Then we check each piece: do the triangles cover as much ground as the shape? If not, we halve it again. The knots of tiny boxes are where that happened, or where points crowd.</p></div></div>
 </section>
 
 <section class="sea">
@@ -132,8 +132,8 @@ table{border-collapse:collapse;width:100%;max-width:760px}td{padding:9px 12px 9p
 <g text-anchor="middle" font-size="14"><text x="280" y="200">smooths triangle edges</text><text x="485" y="200">average of the four</text></g></svg></div></figure>
 <p style="margin-top:16px">We draw when you move or when a tile lands. Leave the map alone and the GPU rests.</p>
 <h2 style="margin-top:44px">Where to look</h2>
-<table><tr><td>Start, window, input</td><td><code>examples/viewer.cpp</code></td></tr><tr><td>Pick tiles, fill gaps</td><td><code>src/quadtree.cpp</code></td></tr><tr><td>Fetch and keep</td><td><code>src/source.cpp</code></td></tr><tr><td>Cut into triangles</td><td><code>src/geometry.cpp</code></td></tr><tr><td>Colours, widths, order</td><td><code>src/style.cpp</code></td></tr><tr><td>Letters, names</td><td><code>src/text.cpp</code>, <code>src/labels.cpp</code></td></tr><tr><td>The frame</td><td><code>src/map.cpp</code></td></tr><tr><td>The GPU</td><td><code>src/gpu_vulkan.cpp</code>, <code>src/shaders/map.slang</code></td></tr></table>
-<p style="margin:22px 0 0;font-size:15px;color:var(--soft)">The pictures come from tessera's own data. Times are from one PC with a Radeon RX 5700 XT. The time per frame is the CPU's; the GPU's was not measured. Map data © OpenStreetMap contributors.</p>
+<table><tr><td>Start, window, input</td><td><code>examples/viewer.cpp</code></td></tr><tr><td>Pick tiles, fill gaps</td><td><code>src/quadtree.cpp</code></td></tr><tr><td>Fetch and keep</td><td><code>src/source.cpp</code></td></tr><tr><td>Cut into triangles</td><td><code>src/geometry.cpp</code></td></tr><tr><td>Colours, widths, order</td><td><code>src/style.cpp</code></td></tr><tr><td>Letters, names</td><td><code>src/text.cpp</code>, <code>src/labels.cpp</code></td></tr><tr><td>The frame</td><td><code>src/map.cpp</code></td></tr><tr><td>The GPU</td><td><code>src/gpu_*.cpp</code>, one for each API, and <code>src/shaders/map.slang</code></td></tr></table>
+<p style="margin:22px 0 0;font-size:15px;color:var(--soft)">The pictures come from tessera's own data, in its plainer style, <code>shortbread</code>. Times are from one PC with a Radeon RX 5700 XT. The time per frame is the CPU's; the GPU's was not measured. Map data © OpenStreetMap contributors.</p>
 </section>
 
 <script src="labels.js"></script>
