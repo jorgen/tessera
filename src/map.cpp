@@ -20,6 +20,9 @@
 #include "tessera/labels.h"
 #include "tessera/quadtree.h"
 #include "tessera/text.h"
+#if defined(__EMSCRIPTEN__)
+#include "tile_workers.h"
+#endif
 
 namespace tessera
 {
@@ -84,6 +87,9 @@ struct map_t::impl_t
   bool closing = false;
   vio::cancellation_t cancel;
   std::coroutine_handle<> closer;
+#if defined(__EMSCRIPTEN__)
+  tile_workers_t workers{loop}; // the pool has no threads there
+#endif
   vio::thread_pool_t pool; // last, so that its threads are gone before anything they use
 
   // Start on what is wanted and not here, the nearest to the middle first. What was wanted and no
@@ -111,6 +117,9 @@ struct map_t::impl_t
     if (bytes && !closing)
     {
       const auto data = std::make_shared<const std::vector<std::byte>>(std::move(*bytes));
+#if defined(__EMSCRIPTEN__)
+      mesh = co_await workers.build(data, look);
+#else
       std::vector<std::function<std::expected<std::shared_ptr<tile_mesh_t>, vio::error_t>()>> work;
       work.emplace_back(
         [data, look]() -> std::expected<std::shared_ptr<tile_mesh_t>, vio::error_t>
@@ -123,6 +132,7 @@ struct map_t::impl_t
       auto built = co_await vio::schedule_work<std::shared_ptr<tile_mesh_t>>(loop, pool, std::move(work));
       if (built.front())
         mesh = std::move(*built.front());
+#endif
     }
     --loading;
     if (mine == epoch && !closing)

@@ -35,6 +35,9 @@ endif()
 set(TESSERA_GPU_SOURCES src/gpu_api.cpp src/range_allocator.cpp)
 if(EMSCRIPTEN)
     list(APPEND TESSERA_GPU_SOURCES src/gpu_webgpu.cpp)
+    find_file(TESSERA_EMDAWNWEBGPU_PORT emdawnwebgpu.port.py
+        PATHS "${emdawnwebgpu_SOURCE_DIR}" "${emdawnwebgpu_SOURCE_DIR}/emdawnwebgpu_pkg"
+        NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 else()
     list(APPEND TESSERA_GPU_SOURCES src/gpu_vulkan.cpp src/gpu_gl.cpp)
     if(WIN32)
@@ -50,7 +53,10 @@ add_library(tessera::gpu ALIAS tessera_gpu)
 target_include_directories(tessera_gpu PUBLIC src)
 target_include_directories(tessera_gpu SYSTEM PRIVATE "${vulkan_headers_SOURCE_DIR}/include")
 target_link_libraries(tessera_gpu PRIVATE ${CMAKE_DL_LIBS})
-if(APPLE AND NOT EMSCRIPTEN)
+if(EMSCRIPTEN)
+    target_compile_options(tessera_gpu PUBLIC "--use-port=${TESSERA_EMDAWNWEBGPU_PORT}")
+    target_link_options(tessera_gpu PUBLIC "--use-port=${TESSERA_EMDAWNWEBGPU_PORT}")
+elseif(APPLE)
     # Metal gives a program its default device only if CoreGraphics is linked too.
     target_link_libraries(tessera_gpu PRIVATE "-framework Metal" "-framework Foundation" "-framework CoreGraphics")
 endif()
@@ -59,6 +65,9 @@ add_library(tessera STATIC
     src/view.cpp src/quadtree.cpp src/mvt.cpp src/style.cpp src/geometry.cpp src/shore.cpp src/text.cpp src/labels.cpp src/source.cpp src/map.cpp)
 add_library(tessera::tessera ALIAS tessera)
 target_link_libraries(tessera PUBLIC tessera_gpu vio PRIVATE tessera_freetype tessera_harfbuzz)
+if(EMSCRIPTEN)
+    target_sources(tessera PRIVATE src/tile_workers.cpp)
+endif()
 target_include_directories(tessera SYSTEM PRIVATE "${earcut_SOURCE_DIR}/include")
 
 foreach(target tessera_gpu tessera)
@@ -69,16 +78,44 @@ foreach(target tessera_gpu tessera)
     endif()
 endforeach()
 
-add_executable(tessera_snapshot examples/snapshot.cpp)
-target_link_libraries(tessera_snapshot PRIVATE tessera)
-if(TESSERA_BUILD_VIEWER)
+if(EMSCRIPTEN)
+    # A page: the folder `site` in the build is all of it, for any host of plain files.
+    set(site "${CMAKE_CURRENT_BINARY_DIR}/site")
+    add_executable(tessera_viewer examples/viewer.cpp examples/viewer_gpu.cpp examples/viewer_page.cpp)
+    target_link_libraries(tessera_viewer PRIVATE tessera vui::vui vui::ui)
+    set_target_properties(tessera_viewer PROPERTIES OUTPUT_NAME tessera)
+    set(fonts "${CMAKE_CURRENT_SOURCE_DIR}/web/fonts")
+    # The fonts are where a Linux has them, which is where both libraries look.
+    target_link_options(tessera_viewer PRIVATE -sENVIRONMENT=web -sFETCH=1 -sEXPORTED_FUNCTIONS=_main,_malloc -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sSTACK_SIZE=1MB
+        "--embed-file=${fonts}@/usr/share/fonts/truetype/dejavu")
+    file(GLOB font_files CONFIGURE_DEPENDS "${fonts}/*.ttf")
+    set_property(TARGET tessera_viewer APPEND PROPERTY LINK_DEPENDS ${font_files})
+    # What cuts up the tiles is a program of its own, so that nothing is shared and the page needs no
+    # special headers.
+    add_executable(tessera_worker src/tile_worker.cpp)
+    target_include_directories(tessera_worker PRIVATE src)
+    target_link_libraries(tessera_worker PRIVATE tessera)
+    target_link_options(tessera_worker PRIVATE -sENVIRONMENT=worker -sEXPORTED_FUNCTIONS=_main,_malloc,_free -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB
+        "--pre-js=${CMAKE_CURRENT_SOURCE_DIR}/web/worker_pre.js")
+    set_property(TARGET tessera_worker APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/worker_pre.js")
+    set_target_properties(tessera_viewer tessera_worker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${site}")
+    add_custom_target(tessera_site ALL
+        COMMAND ${CMAKE_COMMAND} "-DSITE=${site}" "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/web" -P "${CMAKE_CURRENT_SOURCE_DIR}/web/site.cmake"
+        VERBATIM)
+    add_dependencies(tessera_site tessera_viewer tessera_worker)
+else()
+    add_executable(tessera_snapshot examples/snapshot.cpp)
+    target_link_libraries(tessera_snapshot PRIVATE tessera)
+endif()
+if(TESSERA_BUILD_VIEWER AND NOT EMSCRIPTEN)
     add_executable(tessera_viewer examples/viewer.cpp examples/viewer_gpu.cpp)
     target_link_libraries(tessera_viewer PRIVATE tessera vui::vui vui::ui)
 endif()
 
-if(TESSERA_BUILD_TESTS)
+# Not in a browser, where nothing may be waited for.
+if(TESSERA_BUILD_TESTS AND NOT EMSCRIPTEN)
     enable_testing()
-    add_executable(tessera_tests test/main.cpp test/test_quadtree.cpp test/test_mvt.cpp test/test_geometry.cpp test/test_labels.cpp test/test_gpu.cpp test/test_map.cpp)
+    add_executable(tessera_tests test/main.cpp test/test_quadtree.cpp test/test_mvt.cpp test/test_geometry.cpp test/test_labels.cpp test/test_gpu.cpp test/test_map.cpp test/test_carry.cpp)
     target_include_directories(tessera_tests PRIVATE "${doctest_SOURCE_DIR}")
     target_link_libraries(tessera_tests PRIVATE tessera)
     target_compile_definitions(tessera_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)

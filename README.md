@@ -18,6 +18,30 @@ BoringSSL. Everything else is fetched by [cmake-dep](https://github.com/jorgen/c
 
 In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 
+## In a browser
+
+The same viewer, drawn with WebGPU. With [emsdk](https://github.com/emscripten-core/emsdk) 7.0.1
+active:
+
+```bash
+emcmake cmake -G Ninja -B build-web -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+python -m http.server -d build-web/site
+```
+
+`build-web/site` is the whole of it: plain files that any web host can serve, with no headers of
+its own to set. On a phone one finger moves the map and two zoom and turn it. The address keeps the
+place: `#zoom/latitude/longitude`, and the degrees it is turned after that.
+
+`.github/workflows/pages.yml` publishes it on GitHub Pages, once Settings > Pages has "GitHub Actions"
+as its source. For a domain of your own, add a DNS `CNAME` record from the name to
+`<account>.github.io`, write the name under "Custom domain" on the same page, and turn on "Enforce
+HTTPS" there: a browser has WebGPU only over HTTPS (and on localhost).
+
+What it does less well than the program: it has the letters of DejaVu Sans only (Latin, Greek,
+Cyrillic and some more), so names in others are left out, and tiles are kept by the browser's own
+cache.
+
 ## How it works
 
 `docs/how-it-draws/index.html` shows it in pictures, from start-up to the screen. Open it in a browser.
@@ -26,10 +50,10 @@ In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 
 | | |
 |---|---|
-| `tessera/gpu/gpu.h` | The GPU as the map sees it: buffers, textures, targets and a list of draws. Beside it is a header for each implementation: `vulkan.h`, `gl.h`, `d3d11.h`, `d3d12.h` and `metal.h`. The Metal one has not been compiled on a Mac yet. |
+| `tessera/gpu/gpu.h` | The GPU as the map sees it: buffers, textures, targets and a list of draws. Beside it is a header for each implementation: `vulkan.h`, `gl.h`, `d3d11.h`, `d3d12.h`, `metal.h` and, in a browser, `webgpu.h`. The Metal one has not been compiled on a Mac yet. |
 | `tessera/quadtree.h` | Which tiles a view needs, and what stands in for one that has not come. |
 | `tessera/source.h` | Tiles over HTTPS on [vio](https://github.com/jorgen/vio), with a cache on disk. |
-| `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread. |
+| `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread; in a browser, in one of two Web Workers. |
 | `tessera/style.h` | What is drawn and how, as data. Two looks for the Shortbread schema, each light and dark: `fjord`, the default, and the plainer `shortbread`. |
 | `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType, and which of them there is room for. |
 | `tessera/map.h` | All of it together: `map->render(target, view)`. |

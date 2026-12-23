@@ -1,11 +1,13 @@
 # Dependencies, included by CmDepFetch (and by `cmdep` in script mode). To build against a checkout
 # instead of a pin: -DCMDEP_SOURCE_DIR_VIO=<dir>, -DCMDEP_SOURCE_DIR_VUI=<dir>.
 
-# The event loop, coroutines, HTTPS and thread pool. The pin vui uses.
+# The event loop, coroutines, HTTPS and thread pool. The pin vui uses. The patch hands a socket's
+# wait to Windows before a host (vui) waits in place of the loop, or downloads stand still.
 CmDepFetchGit(vio e090d73
     https://github.com/jorgen/vio.git
     e090d7367091879be37cea468124e2f8706338cf
-    SHA256=f13c8dc5a2012ad41da13843c38e7eb1fca3a8573dcfa4a384b6c34d896eaf38)
+    SHA256=f13c8dc5a2012ad41da13843c38e7eb1fca3a8573dcfa4a384b6c34d896eaf38
+    PATCHES ../patches/vio-host-wait.patch)
 
 # Declarations only: the loader is opened at run time, so no Vulkan SDK is needed.
 CmDepFetchPackage(vulkan_headers 1.4.350.1
@@ -25,11 +27,21 @@ CmDepFetchPackage(harfbuzz 15.1.0
     https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz
     SHA256=0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d)
 
-# The viewer's window and controls. The library does not use it.
+# The viewer's window and controls. The library does not use it. The patch lends its WebGPU renderer a
+# device, and makes a finger its pointer.
 if(TESSERA_BUILD_VIEWER)
     CmDepFetchGit(vui 08cb53f
         https://github.com/jorgen/vui.git
-        08cb53fa966ae2116f780013cb5af705946a8403)
+        08cb53fa966ae2116f780013cb5af705946a8403
+        SHA256=a62509f0ac455e7b4ec6786bc7d905c9dda02ec6db7778d3bd7f635686b20b3f
+        PATCHES ../patches/vui-webgpu-device.patch)
+endif()
+
+# webgpu.h in a browser, over navigator.gpu: Dawn's package, the release vui uses.
+if(EMSCRIPTEN)
+    CmDepFetchPackage(emdawnwebgpu v20261105.214757
+        https://github.com/google/dawn/releases/download/v20261105.214757/emdawnwebgpu_pkg-v20261105.214757.zip
+        SHA256=a6295de2d97473924952f8d09888c08165d753d2ec118622c5303e4fc6d7de7b)
 endif()
 
 if(TESSERA_BUILD_TESTS)

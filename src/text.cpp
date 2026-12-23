@@ -241,6 +241,9 @@ struct text_engine_t::impl_t
         use = runs.back().font;
       else
         use = font_for(code, first);
+      // A name in letters no font here has would be a row of boxes, which says less than nothing.
+      if (!plain && (!font(use) || FT_Get_Char_Index(font(use)->face, code) == 0))
+        return {};
       if (!runs.empty() && runs.back().font == use)
         runs.back().to = i;
       else

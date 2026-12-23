@@ -4,8 +4,9 @@
 //   tessera_viewer [<lat> <lon> <zoom> [milliseconds]]
 //
 // Drag to move, wheel to zoom, drag with the right button to turn. The button that names the look goes
-// on to the next one. With a number of milliseconds it
-// closes by itself. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
+// on to the next one. With a number of milliseconds it closes by itself. In a browser what is shown is
+// in the page's address instead, two fingers move, zoom and turn, and viewer_page.h is what it has to
+// do with the page. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
 // {z}, {x} and {y} in it, TESSERA_APPLICATION what the program calls itself to that server, and
 // TESSERA_API what to draw with: vulkan, gl, d3d11, d3d12 or metal.
 
@@ -16,7 +17,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
-#include <functional>
 #include <numbers>
 #include <optional>
 #include <print>
@@ -34,6 +34,9 @@
 #include <tessera/map.h>
 
 #include "viewer_gpu.h"
+#if defined(__EMSCRIPTEN__)
+#include "viewer_page.h"
+#endif
 
 using namespace std::chrono_literals;
 
@@ -81,8 +84,6 @@ public:
       frame = *drawn;
       ++frames;
       error.clear();
-      if (frame.missing > 0 && on_missing)
-        on_missing();
     }
     else
     {
@@ -99,7 +100,6 @@ public:
   tessera::frame_t frame;
   std::size_t frames = 0;
   std::string error;
-  std::function<void()> on_missing;
 
 private:
   const viewer_gpu_t &_gpu;
@@ -167,7 +167,6 @@ struct viewer_t
   double zoom_to = 0;
   tessera::pixel_t anchor;
   bool gliding = false;
-  bool ticking = false;
 
   // The view runs once for a frame however many events came before it, and before the toolkit draws.
   // So this is where the map is drawn: once for a frame that shows it, and never otherwise.
@@ -175,6 +174,9 @@ struct viewer_t
   {
     const auto room = area.laid_out();
     painter->draw(seen());
+#if defined(__EMSCRIPTEN__)
+    page::show(camera);
+#endif
     const auto &frame = painter->frame;
     const auto place = tessera::to_lat_lon(camera.center);
     std::string status = std::format("{:.4f}, {:.4f}  zoom {:.1f}", place.lat, place.lon, camera.zoom);
@@ -208,8 +210,10 @@ struct viewer_t
                                                                  vui::mount(theme, {.label = title_of(look_name), .dark = dark}),
                                                                }}}},
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::start, .align_y = vui::align_t::end, .children = {note(std::move(status))}},
-                        // The licence of the data asks for this to be shown.
+#if !defined(__EMSCRIPTEN__)
+                        // The licence of the data asks for this to be shown. The page shows its own, with a link.
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::end, .align_y = vui::align_t::end, .children = {note("\u00a9 OpenStreetMap contributors")}},
+#endif
                       }};
   }
 
@@ -250,17 +254,18 @@ struct viewer_t
       in.spawn(glide(in));
   }
 
-  // vio e090d73 hands a socket's wait to Windows only when it polls, and under vui it blocks before
-  // it polls: a download would stand still until something else woke the loop. So the loop is woken
-  // for as long as something is loading. This can go once vio submits before a host wait.
-  vui::behaviour_t keep_loading(vui::scope_t &in)
+#if defined(__EMSCRIPTEN__)
+  void pinch(const page::pinch_t &by)
   {
-    ticking = true;
-    while (painter->frame.missing > 0 && co_await vio::sleep(in.loop(), 4ms, in.token()))
-    {
-    }
-    ticking = false;
+    camera = seen();
+    const double scale = camera.scale;
+    const tessera::pixel_t at{by.x * scale, by.y * scale};
+    camera.pan(by.dx * scale, by.dy * scale);
+    camera.zoom_about(at, std::clamp(camera.zoom + std::log2(by.factor), 0.0, tessera::view_t::zoom_most));
+    camera.turn_about(at, camera.bearing + by.turn);
+    zoom_to = camera.zoom; // where a glide that is on its way ends
   }
+#endif
 
   vui::behaviour_t glide(vui::scope_t &in)
   {
@@ -289,7 +294,6 @@ struct viewer_t
     ~listening_t()
     {
       painter.map().on_change(nullptr);
-      painter.on_missing = nullptr;
     }
   };
 
@@ -298,11 +302,21 @@ struct viewer_t
     scope = &in;
     const listening_t listening{*painter};
     painter->map().on_change([&in] { in.invalidate(); });
-    painter->on_missing = [this, &in]
-    {
-      if (!ticking)
-        in.spawn(keep_loading(in));
-    };
+#if defined(__EMSCRIPTEN__)
+    const page::listener_t page(
+      in.loop(),
+      [this, &in](const page::pinch_t &by)
+      {
+        pinch(by);
+        in.invalidate();
+      },
+      [this, &in]
+      {
+        camera = page::place(camera).value_or(camera);
+        zoom_to = camera.zoom;
+        in.invalidate();
+      });
+#endif
 
     auto drags = vui::subscribe<vui::drag_event_t>(area);
     auto wheels = vui::subscribe<vui::wheel_event_t>(area);
@@ -328,7 +342,14 @@ struct viewer_t
       }
       else if (const auto *wheel = std::get_if<vui::wheel_event_t>(&*event))
       {
-        zoom_by(in, wheel->dy * 0.35, pixel_of(wheel->position));
+        double levels = wheel->dy * 0.35;
+#if defined(__EMSCRIPTEN__)
+        // Two fingers on a touchpad come as a wheel with Ctrl held, a hundredth of a notch for each
+        // part in a hundred they are further apart.
+        if (vui::has(wheel->modifiers, vui::modifier_t::control))
+          levels = wheel->dy * std::numbers::log2e;
+#endif
+        zoom_by(in, levels, pixel_of(wheel->position));
       }
       else if (const auto *mouse = std::get_if<vui::mouse_event_t>(&*event))
       {
@@ -397,10 +418,13 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     std::println(stderr, "no window: {}", window.error().msg);
     co_return 1;
   }
-  auto gpu = co_await make_viewer_gpu(*display, *window, tessera::gpu::api_from_environment());
+  auto gpu = co_await make_viewer_gpu(loop, *display, *window, tessera::gpu::api_from_environment());
   if (!gpu)
   {
     std::println(stderr, "{}", gpu.error());
+#if defined(__EMSCRIPTEN__)
+    page::failed(gpu.error());
+#endif
     co_return 1;
   }
   std::println("{}", gpu->device->name());
@@ -414,6 +438,9 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   if (!map)
   {
     std::println(stderr, "{}", map.error());
+#if defined(__EMSCRIPTEN__)
+    page::failed(map.error());
+#endif
     co_return 1;
   }
 
@@ -432,6 +459,10 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     {
       std::println("renderer: {}", what);
       ours = what.starts_with(asked);
+#if defined(__EMSCRIPTEN__)
+      if (!ours)
+        page::lost();
+#endif
     };
     co_await vui::run(*window, viewer, std::move(config));
     co_await std::move(closing);
@@ -450,6 +481,10 @@ int main(int argc, char **argv)
   options_t options;
   options.camera.center = tessera::to_world({argc > 1 ? std::atof(argv[1]) : 59.9115, argc > 2 ? std::atof(argv[2]) : 10.7450});
   options.camera.zoom = argc > 3 ? std::atof(argv[3]) : 13.5;
+#if defined(__EMSCRIPTEN__)
+  options.camera = page::place(options.camera).value_or(options.camera);
+#endif
   options.limit = std::chrono::milliseconds(argc > 4 ? std::atoi(argv[4]) : 0);
-  return vio::run([&](vio::event_loop_t &loop) { return run(loop, options); });
+  // A copy, since in a browser main() returns before any of it has run.
+  return vio::run([options](vio::event_loop_t &loop) { return run(loop, options); });
 }

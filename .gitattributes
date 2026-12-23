@@ -4,3 +4,4 @@
 *.patch text eol=lf
 *.png binary
 *.jpg binary
+*.ttf binary

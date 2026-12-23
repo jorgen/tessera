@@ -7,8 +7,8 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 - `cmake -G Ninja -B build && cmake --build build && ./build/tessera_tests`. Windows: `vcvars64.bat`
   first.
 - Dependencies are in `cmake/3rdPartyPackages.cmake`. After changing them:
-  `cmdep -DTESSERA_BUILD_VIEWER=ON -DTESSERA_BUILD_TESTS=ON lock` (without the two, the lock leaves
-  out vui and doctest). `-DCMDEP_SOURCE_DIR_VIO=<dir>` builds against a vio checkout.
+  `cmdep -DEMSCRIPTEN=ON -DTESSERA_BUILD_VIEWER=ON -DTESSERA_BUILD_TESTS=ON lock` (without the three,
+  the lock leaves out emdawnwebgpu, vui and doctest). `-DCMDEP_SOURCE_DIR_VIO=<dir>` builds against a vio checkout.
 - The shaders are one source, `src/shaders/map.slang`; what it compiles to for each API is committed
   as `src/shaders/map_*.h`. After changing it: configure with `-DTESSERA_FETCH_SLANG=ON` and build the
   target `tessera_shaders`, on Windows, since only it can make `map_dxbc.h`. Two branches that both
@@ -37,9 +37,24 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   (`same_tiles`).
 - Only vio's public API, as in vui.
 
-## Known
+## In a browser
 
-- vio e090d73 submits a socket's wait to Windows only when it polls, but with a host wait (vui)
-  blocks before it polls, so a download stands still. The viewer wakes the loop while tiles are
-  missing (`keep_loading`). `docs/vio-host-wait.patch` is the fix for vio; once the pin has it,
-  remove both.
+- With emsdk active: `emcmake cmake -G Ninja -B build-web -DCMAKE_BUILD_TYPE=Release`, build, and
+  serve `build-web/site`. `-DCMAKE_EXE_LINKER_FLAGS=-sASSERTIONS=2` in a build of its own finds what a
+  release build passes over.
+- There is one thread and nothing may wait: no pthreads, since those need headers a plain host does
+  not send. `main()` returns before the loop runs, so what the loop's first function needs is copied
+  into it, not referred to.
+- Tiles are cut up in two Web Workers (`src/tile_workers.cpp`), each running `src/tile_worker.cpp`, a
+  small program of its own. The style goes in and the mesh comes out as bytes, written by
+  `src/carry.h`. It names every field of what it carries, so a field added to `layer_t`,
+  `label_t` or the like does not compile for the web, nor in `test_carry.cpp`, until it is there too.
+  A worker that cannot start leaves its work to the page.
+- `web/fonts` are DejaVu Sans, cut down (`fonts-license.txt`). `text.cpp` finds them where Linux has them.
+
+## Patches
+
+- `patches/` is what vio and vui need until their pins have it; cmake-dep applies it.
+  `vio-host-wait.patch`: a download stood still while a window waited (Windows).
+  `vui-webgpu-device.patch`: vui's WebGPU renderer takes the program's device and shows its texture,
+  and a finger is a pointer. After changing one, or a pin: the lock, with `-DEMSCRIPTEN=ON` as well.

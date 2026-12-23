@@ -17,6 +17,13 @@ CmDepLocked(earcut
     DECLARED_BY .
     REQUESTED_BY [==[.=3.2.5]==])
 
+CmDepLocked(emdawnwebgpu
+    VERSION [==[v20261105.214757]==]
+    URL [==[https://github.com/google/dawn/releases/download/v20261105.214757/emdawnwebgpu_pkg-v20261105.214757.zip]==]
+    HASH SHA256=a6295de2d97473924952f8d09888c08165d753d2ec118622c5303e4fc6d7de7b
+    DECLARED_BY .
+    REQUESTED_BY [==[.=v20261105.214757]==] [==[vui=v20261105.214757]==])
+
 CmDepLocked(freetype
     VERSION [==[2.15.0]==]
     URL [==[https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz]==]
@@ -37,6 +44,7 @@ CmDepLocked(vio
     COMMIT e090d7367091879be37cea468124e2f8706338cf
     HASH SHA256=f13c8dc5a2012ad41da13843c38e7eb1fca3a8573dcfa4a384b6c34d896eaf38
     DECLARED_BY .
+    PATCHES [==[../patches/vio-host-wait.patch]==]
     REQUESTED_BY [==[.=e090d73]==] [==[vui=e090d73]==])
 
 CmDepLocked(vui
@@ -45,6 +53,7 @@ CmDepLocked(vui
     COMMIT 08cb53fa966ae2116f780013cb5af705946a8403
     HASH SHA256=a62509f0ac455e7b4ec6786bc7d905c9dda02ec6db7778d3bd7f635686b20b3f
     DECLARED_BY .
+    PATCHES [==[../patches/vui-webgpu-device.patch]==]
     REQUESTED_BY [==[.=08cb53f]==])
 
 CmDepLocked(vulkan_headers
@@ -77,6 +86,14 @@ CmDepLocked(cmakerc
     DECLARED_BY vio
     DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
     REQUESTED_BY [==[vio=952ff]==])
+
+CmDepLocked(dejavu_fonts
+    VERSION [==[2.37]==]
+    URL [==[https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2]==]
+    HASH SHA256=fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7
+    DECLARED_BY vui
+    DECLARED_IN [==[cmake/3rdPartyPackages.cmake]==]
+    REQUESTED_BY [==[vui=2.37]==])
 
 CmDepLocked(structify
     VERSION [==[b114582]==]

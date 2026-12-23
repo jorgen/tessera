@@ -23,4 +23,4 @@ struct viewer_gpu_t
 };
 
 // `automatic` is the first of built_apis() that has a device.
-[[nodiscard]] vio::task_t<tessera::gpu::result_t<viewer_gpu_t>> make_viewer_gpu(vui::display_t &display, vui::window_t &window, tessera::gpu::api_t api);
+[[nodiscard]] vio::task_t<tessera::gpu::result_t<viewer_gpu_t>> make_viewer_gpu(vio::event_loop_t &loop, vui::display_t &display, vui::window_t &window, tessera::gpu::api_t api);

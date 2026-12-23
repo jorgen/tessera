@@ -1,10 +1,14 @@
 #include "viewer_gpu.h"
 
+#include <coroutine>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include <tessera/gpu/api.h>
-#if !defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
+#include <tessera/gpu/webgpu.h>
+#else
 #include <tessera/gpu/gl.h>
 #include <tessera/gpu/vulkan.h>
 #endif
@@ -26,7 +30,54 @@ vui::native_texture_t kept(vui::native_texture_t texture, T &view)
   return texture;
 }
 
-#if !defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
+// A device is asked for, and the browser answers in its own time.
+struct webgpu_answer_t
+{
+  vio::event_loop_t &loop;
+  std::optional<gpu::result_t<std::unique_ptr<gpu::webgpu_device_t>>> made;
+
+  [[nodiscard]] bool await_ready() const noexcept
+  {
+    return false;
+  }
+  void await_suspend(std::coroutine_handle<> handle)
+  {
+    gpu::request_webgpu_device(
+      [this, handle](auto device)
+      {
+        made = std::move(device);
+        loop.run_in_loop([handle] { handle.resume(); });
+      });
+  }
+  gpu::result_t<std::unique_ptr<gpu::webgpu_device_t>> await_resume()
+  {
+    return std::move(*made);
+  }
+};
+
+vio::task_t<gpu::result_t<viewer_gpu_t>> with_webgpu(vio::event_loop_t &loop)
+{
+  auto made = co_await webgpu_answer_t{loop, {}};
+  if (!made)
+    co_return std::unexpected(made.error());
+  auto *device = made->get();
+  viewer_gpu_t out;
+  out.picture = [device](gpu::target_t target)
+  {
+    auto view = device->view(target);
+    return kept(vui::webgpu_texture(view.texture_view, view.format), view);
+  };
+  out.lend = [device](vui::run_config_t &config)
+  {
+    const auto lent = device->handles();
+    config.api = vui::render_api_t::webgpu;
+    config.webgpu_device = vui::webgpu_device_t{.instance = lent.instance, .adapter = lent.adapter, .device = lent.device};
+  };
+  out.device = std::move(*made);
+  co_return out;
+}
+#else
 gpu::result_t<viewer_gpu_t> with_vulkan(vui::display_t &display)
 {
   const auto extensions = vui::vulkan_required_instance_extensions(display);
@@ -146,7 +197,7 @@ gpu::result_t<viewer_gpu_t> with_metal()
 #endif
 } // namespace
 
-vio::task_t<gpu::result_t<viewer_gpu_t>> make_viewer_gpu([[maybe_unused]] vui::display_t &display, [[maybe_unused]] vui::window_t &window, gpu::api_t api)
+vio::task_t<gpu::result_t<viewer_gpu_t>> make_viewer_gpu([[maybe_unused]] vio::event_loop_t &loop, [[maybe_unused]] vui::display_t &display, [[maybe_unused]] vui::window_t &window, gpu::api_t api)
 {
   std::string why;
   for (const auto each : gpu::built_apis())
@@ -156,7 +207,11 @@ vio::task_t<gpu::result_t<viewer_gpu_t>> make_viewer_gpu([[maybe_unused]] vui::d
     gpu::result_t<viewer_gpu_t> made = std::unexpected("this viewer has no way to show it");
     switch (each)
     {
-#if !defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
+    case gpu::api_t::webgpu:
+      made = co_await with_webgpu(loop);
+      break;
+#else
     case gpu::api_t::vulkan:
       made = with_vulkan(display);
       break;

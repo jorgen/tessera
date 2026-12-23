@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="A vector tile map of the world, drawn from OpenStreetMap's data with WebGPU.">
+  <meta name="theme-color" content="#f4f1ea">
+  <title>tessera</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://vector.openstreetmap.org" crossorigin>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f1ea; overscroll-behavior: none; }
+    body { font: 13px/1.5 system-ui, sans-serif; color: #26262e; }
+    /* vui takes this canvas for its window, and its size here for the window's. */
+    #canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    #credit { position: fixed; right: 8px; bottom: 8px; padding: 1px 7px; border-radius: 4px; background: rgb(255 255 255 / 0.82); font-size: 12px; color: #26262e; text-decoration: none; }
+    #credit:hover, #credit:focus-visible { text-decoration: underline; }
+    #note { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; padding: 24px; text-align: center; pointer-events: none; }
+    #note.wrong { pointer-events: auto; background: #f4f1ea; font-size: 15px; }
+    #note p { margin: 0 0 8px; max-width: 30em; }
+    #note .why { color: #77777f; font-size: 12px; }
+    #note:empty { display: none; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" aria-label="A map. Drag to move it, scroll or pinch to zoom."></canvas>
+  <div id="note" role="status"><p>Loading the map…</p></div>
+  <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>
+  <noscript><p>This map needs JavaScript and WebGPU.</p></noscript>
+  <script>
+    const note = document.getElementById('note');
+    const wrong = (what, why) => {
+      note.className = 'wrong';
+      note.replaceChildren(...[[what, ''], [why, 'why']].filter(([text]) => text).map(([text, name]) => Object.assign(document.createElement('p'), {textContent : text, className : name})));
+    };
+    // The version goes after every file's name, so that a page never runs an older one's program.
+    var Module = {
+      canvas : document.getElementById('canvas'),
+      locateFile : (name) => name + '?v=@VERSION@',
+      tileWorker : 'tessera_worker.js?v=@VERSION@',
+      print : (text) => console.log(text),
+      printErr : (text) => console.warn(text),
+      onRuntimeInitialized : () => note.replaceChildren(),
+      onAbort : (what) => wrong('The map stopped. Reload the page to start it again.', String(what)),
+      failed : (why) => wrong('The map cannot be drawn: this browser gave no graphics device. Try a current Chrome, Edge or Safari, with hardware acceleration turned on.', why),
+    };
+    if (!navigator.gpu) {
+      wrong(isSecureContext ? 'This map is drawn with WebGPU, which this browser does not have. Try a current Chrome, Edge or Safari.' : 'This map is drawn with WebGPU, which browsers give only to pages served over https.', '');
+    } else {
+      const program = document.createElement('script');
+      program.src = 'tessera.js?v=@VERSION@';
+      program.onerror = () => wrong('The map did not load. Reload the page to try again.', '');
+      document.body.append(program);
+    }
+  </script>
+</body>
+</html>
