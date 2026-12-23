@@ -11,11 +11,11 @@ CmDepLocked(doctest
     REQUESTED_BY [==[.=v2.4.12]==])
 
 CmDepLocked(earcut
-    VERSION [==[2.2.4]==]
-    URL [==[https://github.com/mapbox/earcut.hpp/archive/refs/tags/v2.2.4.tar.gz]==]
-    HASH SHA256=fcfa6a47a52d4c94dc960bdb747f17e077609235517b0bb5ce8097d6b747695a
+    VERSION [==[3.2.5]==]
+    URL [==[https://github.com/mapbox/earcut.hpp/archive/refs/tags/v3.2.5.tar.gz]==]
+    HASH SHA256=a463486e007fe52ec75d7a4b319c26f6e1646865e15353f56804f32acde32522
     DECLARED_BY .
-    REQUESTED_BY [==[.=2.2.4]==])
+    REQUESTED_BY [==[.=3.2.5]==])
 
 CmDepLocked(freetype
     VERSION [==[2.15.0]==]

@@ -13,9 +13,9 @@ CmDepFetchPackage(vulkan_headers 1.4.350.1
     SHA256=6d1bb65e49520344cc0a48af3dc02e993781efff14c7ebdcb8ae9fa23ddf7e83)
 
 # Polygon triangulation, header only.
-CmDepFetchPackage(earcut 2.2.4
-    https://github.com/mapbox/earcut.hpp/archive/refs/tags/v2.2.4.tar.gz
-    SHA256=fcfa6a47a52d4c94dc960bdb747f17e077609235517b0bb5ce8097d6b747695a)
+CmDepFetchPackage(earcut 3.2.5
+    https://github.com/mapbox/earcut.hpp/archive/refs/tags/v3.2.5.tar.gz
+    SHA256=a463486e007fe52ec75d7a4b319c26f6e1646865e15353f56804f32acde32522)
 
 # Labels: HarfBuzz shapes, FreeType makes the distance fields. The versions vui uses.
 CmDepFetchPackage(freetype 2.15.0

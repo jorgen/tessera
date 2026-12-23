@@ -207,10 +207,11 @@ struct builder_t
   // clearings can be 170 000 points in 28 000 rings: minutes. So a large polygon is halved until its
   // parts are small. It can also fail on a ring that touches itself, as one does along a cut, and
   // leave most of it out without saying so. So what the triangles cover is compared with what the
-  // rings do, and a part that is wrong is halved too, somewhere else than before. `low` and `high` are the box that this part of it is in.
+  // rings do, and a part that is wrong is halved too, somewhere else than before. `low` and `high`
+  // are the box that this part of it is in.
   void add_polygon(std::size_t shape, const std::vector<ring_t> &rings, point_t low = {0, 0}, point_t high = {tile_units, tile_units})
   {
-    constexpr std::size_t most_points = 1500;
+    constexpr std::size_t most_points = 500;
     constexpr std::int32_t least_side = 32;
     std::size_t points = 0;
     for (const auto &ring : rings)
@@ -237,7 +238,11 @@ struct builder_t
         }
         auto from = low;
         auto to = high;
-        (in > 0 ? from : to).*axis = middle;
+        // Not `(in > 0 ? from : to).*axis`: GCC 13 writes that to a copy.
+        if (in > 0)
+          from.*axis = middle;
+        else
+          to.*axis = middle;
         if (!half.empty())
           add_polygon(shape, half, from, to);
       }
