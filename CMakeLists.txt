@@ -51,7 +51,8 @@ target_include_directories(tessera_gpu PUBLIC src)
 target_include_directories(tessera_gpu SYSTEM PRIVATE "${vulkan_headers_SOURCE_DIR}/include")
 target_link_libraries(tessera_gpu PRIVATE ${CMAKE_DL_LIBS})
 if(APPLE AND NOT EMSCRIPTEN)
-    target_link_libraries(tessera_gpu PRIVATE "-framework Metal" "-framework Foundation")
+    # Metal gives a program its default device only if CoreGraphics is linked too.
+    target_link_libraries(tessera_gpu PRIVATE "-framework Metal" "-framework Foundation" "-framework CoreGraphics")
 endif()
 
 add_library(tessera STATIC
