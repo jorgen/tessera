@@ -26,7 +26,7 @@ In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 
 | | |
 |---|---|
-| `tessera/gpu/gpu.h` | The GPU as the map sees it: buffers, textures, targets and a list of draws. `gpu/vulkan.h` is the one implementation. |
+| `tessera/gpu/gpu.h` | The GPU as the map sees it: buffers, textures, targets and a list of draws. Beside it is a header for each implementation: `vulkan.h`, `gl.h`, `d3d11.h`, `d3d12.h` and `metal.h`. The Metal one has not been compiled on a Mac yet. |
 | `tessera/quadtree.h` | Which tiles a view needs, and what stands in for one that has not come. |
 | `tessera/source.h` | Tiles over HTTPS on [vio](https://github.com/jorgen/vio), with a cache on disk. |
 | `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread. |
@@ -35,7 +35,11 @@ In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
 | `tessera/map.h` | All of it together: `map->render(target, view)`. |
 
 The library needs vio and no window. [vui](https://github.com/jorgen/vui) is only used by the
-viewer, which lends vui its Vulkan device and shows the map as a texture.
+viewer, which lends vui its device and shows the map as a texture.
+
+`TESSERA_API=vulkan|gl|d3d11|d3d12|metal` picks what the viewer, the snapshot and the tests draw with.
+What the drivers have to say is printed with `TESSERA_VULKAN_VALIDATE=1`, `TESSERA_GL_DEBUG=1` or
+`TESSERA_D3D_DEBUG=1`; `TESSERA_D3D11_WARP=1` and `TESSERA_D3D12_WARP=1` use Windows' software GPU.
 
 ## The tiles
 
