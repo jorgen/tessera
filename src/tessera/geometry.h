@@ -31,6 +31,15 @@ struct tile_label_t
   double area = 0; // of what it names, square metres as the projection has them; 0 if not known
 };
 
+// The outlines of a tile's buildings, for raising them: as the tile has them, so they may reach a
+// little outside it.
+struct outlines_t
+{
+  std::vector<gpu::fill_vertex_t> corners;
+  std::vector<std::uint32_t> rings;     // where each ends in `corners`
+  std::vector<std::uint32_t> buildings; // where each ends in `rings`: its outside, and then its yards
+};
+
 struct tile_mesh_t
 {
   std::vector<gpu::fill_vertex_t> vertices;
@@ -38,6 +47,7 @@ struct tile_mesh_t
   std::vector<gpu::line_segment_t> segments;
   std::vector<range_t> shapes; // by style_t::shapes
   std::vector<tile_label_t> labels;
+  outlines_t outlines; // of style_t::buildings
 
   [[nodiscard]] std::size_t gpu_bytes() const noexcept
   {

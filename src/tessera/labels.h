@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -38,5 +39,7 @@ struct placed_labels_t
 
 // Which names there is room for, and their glyphs. They are placed on the picture rather than in
 // the tiles, so they stay upright, keep their size, and one tile's never run into another's.
-[[nodiscard]] placed_labels_t place_labels(const view_t &view, const style_t &style, std::span<const label_tile_t> tiles, text_engine_t &text);
+//
+// `height` says how high a place is, metres; without it the ground is level.
+[[nodiscard]] placed_labels_t place_labels(const view_t &view, const style_t &style, std::span<const label_tile_t> tiles, text_engine_t &text, const std::function<double(world_t)> &height = nullptr);
 } // namespace tessera

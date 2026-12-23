@@ -16,7 +16,28 @@ cmake --build build
 On Windows run `vcvars64.bat` first. Go and, on Windows, NASM have to be on `PATH`, for vio's
 BoringSSL. Everything else is fetched by [cmake-dep](https://github.com/jorgen/cmake-dep).
 
-In the viewer: drag to move, wheel to zoom, drag with the right button to turn.
+In the viewer: drag to move, wheel to zoom, drag with the right button to turn, and up and down to
+lean back; the button `3D` does that too.
+
+## Heights
+
+![Oslo with its hills, buildings and trees](docs/heights.png)
+
+With a point cloud, such as a laser scan from the air, the map gets hills, the buildings of the map
+are raised to the height of the points in them, and trees are the points themselves.
+[dewfall](https://github.com/jorgen/dewfall) stores the points and is left out unless it is asked for:
+it is under the AGPL, and so is a program that links it, while tessera itself is not.
+
+```bash
+cmake -B build -DTESSERA_DEWFALL=ON && cmake --build build
+dew convert scan.laz -o scan.dew     # dewfall's own tool
+TESSERA_DEW=scan.dew TESSERA_UTM=32 ./build/tessera_viewer 59.9115 10.7450 15
+```
+
+The points are to be in metres of a UTM zone north of the equator, `TESSERA_UTM`, and classified: at
+the least, what is ground. `TESSERA_DEW_CREDIT` is whom the viewer thanks for them. The last button
+goes from buildings to the bare points, the hills alone and a level map. Heights from anywhere else
+are a class of your own under `survey_t`. There are none in a browser yet, only the leaning.
 
 ## In a browser
 
@@ -56,6 +77,7 @@ cache.
 | `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread; in a browser, in one of two Web Workers. |
 | `tessera/style.h` | What is drawn and how, as data. Two looks for the Shortbread schema, each light and dark: `fjord`, the default, and the plainer `shortbread`. |
 | `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType's outlines, and which of them there is room for. |
+| `tessera/survey.h`, `relief.h` | Where heights come from, and the hills, buildings and trees made of them. `dew_survey.h` is dewfall's. |
 | `tessera/map.h` | All of it together: `map->render(target, view)`. |
 
 The library needs vio and no window. [vui](https://github.com/jorgen/vui) is only used by the

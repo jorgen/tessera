@@ -291,7 +291,8 @@ float4 ground_fragment(Ground v) : SV_Target
     for (int i = 0; i < 6; ++i)
         color += glyphs.SampleLevel(v.at + along * ((float(i) + 0.5) / 6.0 - 0.5), 0.0);
     color /= 6.0;
-    const float light = lerp(1.0, min(lit(v.normal), 1.25), own_last().w);
+    // A cliff in the dark is still a map: names and roads have to be seen on it.
+    const float light = lerp(1.0, 0.5 + 0.5 * min(lit(v.normal), 1.3), own_last().w);
     const float ends = own_last().z;
     return float4(color.rgb * light, color.a) * (ends > 0.0 ? saturate((ends - v.away) / (ends * 0.13)) : 1.0);
 }
@@ -323,6 +324,7 @@ struct Point
 {
     float4 position : SV_Position;
     nointerpolation float4 color : COLOR;
+    float2 corner : CORNER; // -1 to 1
 };
 
 [shader("vertex")]
@@ -331,14 +333,18 @@ Point point_vertex([[vk::location(0)]] int2 position : POSITION, [[vk::location(
     Point out;
     float4 place = scene_place(float3(float2(position), height));
     const float size = max(own_first().z / max(place.w, 1e-3), own_first().w);
-    place.xy += (corner_of(vertex) * 2.0 - 1.0) * size / own_first().xy * place.w;
+    out.corner = corner_of(vertex) * 2.0 - 1.0;
+    place.xy += out.corner * size / own_first().xy * place.w;
     out.position = to_scene_clip_space(place);
-    out.color = premultiplied_linear(look);
+    out.color = premultiplied_linear(look * own_last());
     return out;
 }
 
 [shader("fragment")]
 float4 point_fragment(Point v) : SV_Target
 {
+    // Round, where it is large enough for that to be seen.
+    if (dot(v.corner, v.corner) > 1.3)
+        discard;
     return v.color;
 }

@@ -446,7 +446,7 @@ fn ground_fragment( _S33 : pixelInput_3, @builtin(position) position_9 : vec4<f3
     var color_10 : vec4<f32> = color_8 / vec4<f32>(6.0f);
     var _S37 : vec4<f32> = own_last_0();
     var ends_1 : f32 = _S37.z;
-    var _S38 : vec4<f32> = vec4<f32>(color_10.xyz * vec3<f32>(mix(1.0f, min(lit_0(_S33.normal_2), 1.25f), _S37.w)), color_10.w);
+    var _S38 : vec4<f32> = vec4<f32>(color_10.xyz * vec3<f32>(mix(1.0f, 0.5f + 0.5f * min(lit_0(_S33.normal_2), 1.2999999523162842f), _S37.w)), color_10.w);
     var _S39 : f32;
     if((ends_1 > 0.0f))
     {
@@ -504,6 +504,7 @@ struct Point_0
 {
     @builtin(position) position_13 : vec4<f32>,
     @interpolate(flat) @location(0) color_14 : vec4<f32>,
+    @location(1) corner_2 : vec2<f32>,
 };
 
 struct vertexInput_5
@@ -520,12 +521,15 @@ fn point_vertex( _S44 : vertexInput_5, @builtin(vertex_index) vertex_3 : u32) ->
     var place_1 : vec4<f32> = _S45;
     var _S46 : vec4<f32> = own_first_0();
     var _S47 : f32 = _S45.w;
-    var _S48 : vec2<f32> = _S45.xy + (corner_of_0(vertex_3) * vec2<f32>(2.0f) - vec2<f32>(1.0f)) * vec2<f32>(max(_S46.z / max(_S47, 0.0010000000474974513f), _S46.w)) / _S46.xy * vec2<f32>(_S47);
-    place_1.x = _S48.x;
-    place_1.y = _S48.y;
+    var _S48 : f32 = max(_S46.z / max(_S47, 0.0010000000474974513f), _S46.w);
     var out_5 : Point_0;
+    var _S49 : vec2<f32> = corner_of_0(vertex_3) * vec2<f32>(2.0f) - vec2<f32>(1.0f);
+    out_5.corner_2 = _S49;
+    var _S50 : vec2<f32> = _S45.xy + _S49 * vec2<f32>(_S48) / _S46.xy * vec2<f32>(_S47);
+    place_1.x = _S50.x;
+    place_1.y = _S50.y;
     out_5.position_13 = to_scene_clip_space_0(place_1);
-    out_5.color_14 = premultiplied_linear_0(_S44.look_3);
+    out_5.color_14 = premultiplied_linear_0(_S44.look_3 * own_last_0());
     return out_5;
 }
 
@@ -537,13 +541,19 @@ struct pixelOutput_5
 struct pixelInput_5
 {
     @interpolate(flat) @location(0) color_15 : vec4<f32>,
+    @location(1) corner_3 : vec2<f32>,
 };
 
 @fragment
-fn point_fragment( _S49 : pixelInput_5, @builtin(position) position_15 : vec4<f32>) -> pixelOutput_5
+fn point_fragment( _S51 : pixelInput_5, @builtin(position) position_15 : vec4<f32>) -> pixelOutput_5
 {
-    var _S50 : pixelOutput_5 = pixelOutput_5( _S49.color_15 );
-    return _S50;
+    var _S52 : vec2<f32> = _S51.corner_3;
+    if(((dot(_S52, _S52)) > 1.2999999523162842f))
+    {
+        discard;
+    }
+    var _S53 : pixelOutput_5 = pixelOutput_5( _S51.color_15 );
+    return _S53;
 }
 
 )text";

@@ -8,6 +8,14 @@ macro(Build3rdParty)
         CmDepAddPackage(vui OPTIONS VUI_BUILD_TESTS=OFF VUI_BUILD_EXAMPLES=OFF VUI_FETCH_SLANG=OFF)
     endif()
 
+    if(TESSERA_DEWFALL)
+        CmDepAddPackage(dewfall OPTIONS DEW_BUILD_TESTS=OFF DEW_BUILD_EXAMPLES=OFF DEW_BUILD_PYTHON=OFF BUILD_SHARED_LIBS=OFF)
+        # Built static, its headers still ask for a DLL's functions unless they are told.
+        foreach(target dew_core_objects dew_access_objects)
+            target_compile_definitions(${target} PUBLIC DEW_CORE_STATIC_DEFINE DEW_ACCESS_STATIC_DEFINE)
+        endforeach()
+    endif()
+
     add_library(tessera_freetype INTERFACE)
     add_library(tessera_harfbuzz INTERFACE)
     if(TARGET vui::freetype AND TARGET vui::harfbuzz)

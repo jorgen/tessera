@@ -299,6 +299,7 @@ TEST_CASE("gpu: a scene hides what is behind, shows pictures on its ground, and 
       points.first = 1;
       points.constants.own[0] = points.constants.own[1] = 64;
       points.constants.own[2] = 4;
+      std::fill_n(points.constants.own + 4, 4, 1.0f);
       auto over = red_draw(draw_type_t::fill, on.buffer<fill_vertex_t>(buffer_kind_t::vertex, {{0, 0}, {4, 0}, {4, 64}, {0, 64}}), 6);
       over.indices = corners;
 

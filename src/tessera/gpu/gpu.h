@@ -197,7 +197,7 @@ struct scene_constants_t
   //         through; and how much of the light there is, 0 to 1.
   // solid:  its colour, sRGB, straight alpha.
   // point:  the target's size in pixels; how large a point is where it is as far as the middle, and
-  //         how small it gets, both in pixels. The rest is not used.
+  //         how small it gets, both in pixels; and a colour that each point's own is multiplied by.
   float own[8] = {};
 };
 static_assert(sizeof(scene_constants_t) == sizeof(constants_t));

@@ -1,8 +1,9 @@
 // A map as a picture, with no window: what the library needs is a loop, a device and a source.
 //
-//   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [style]]]]
+//   tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing in degrees [style [pitch in degrees [relief]]]]]]
 //
-// A style is one of tessera::styles(), such as fjord-light, which is what it is without one.
+// A style is one of tessera::styles(), such as fjord-light, which is what it is without one. Relief is
+// what is shown of the heights TESSERA_DEW gives (heights.h): none, ground, solid or points.
 //
 // TESSERA_TILES is another place to get tiles from: a URL with {z}, {x} and {y} in it. TESSERA_API is
 // what to draw with: vulkan, gl, d3d11, d3d12 or metal.
@@ -22,6 +23,8 @@
 #include <tessera/gpu/api.h>
 #include <tessera/map.h>
 
+#include "heights.h"
+
 using namespace std::chrono_literals;
 
 namespace
@@ -31,6 +34,7 @@ struct options_t
   const char *path = nullptr;
   tessera::view_t view;
   tessera::style_t (*style)() = tessera::fjord_light;
+  tessera::relief_look_t relief = tessera::relief_look_t::solid;
 };
 
 vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, const options_t &options)
@@ -39,7 +43,16 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
   if (const char *url = std::getenv("TESSERA_TILES"))
     from.url = url;
   const auto source = tessera::make_http_source(loop, from);
+  vio::thread_pool_t pool(2);
+  const auto survey = co_await survey_from_environment(loop, pool);
+  if (!survey)
+  {
+    std::println(stderr, "{}", survey.error());
+    co_return 1;
+  }
   tessera::map_config_t config;
+  config.survey = survey->get();
+  config.relief = options.relief;
   config.style = options.style();
   auto map = tessera::map_t::create(loop, device, *source, std::move(config));
   auto target = device.create_target(options.view.size);
@@ -52,7 +65,9 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
   const auto start = std::chrono::steady_clock::now();
   for (;;)
   {
-    const auto frame = (*map)->render(*target, options.view);
+    auto view = options.view;
+    view.ground = (*map)->height(view.center);
+    const auto frame = (*map)->render(*target, view);
     if (!frame)
     {
       std::println(stderr, "{}", frame.error());
@@ -60,11 +75,16 @@ vio::task_t<int> draw(vio::event_loop_t &loop, tessera::gpu::device_t &device, c
       break;
     }
     const auto spent = std::chrono::steady_clock::now() - start;
-    if (frame->missing == 0 || spent > 60s)
+    if ((frame->missing == 0 && frame->missing_relief == 0 && view.ground == (*map)->height(view.center)) || spent > 60s)
     {
       std::println("{} tiles, {} draws, {} labels, {:.1f} MB on the GPU, {} missing, {:.2f} s", frame->tiles, frame->draws, frame->labels, double(frame->gpu_bytes) / 1e6, frame->missing,
                    std::chrono::duration<double>(spent).count());
-      status = frame->missing == 0 ? 0 : 1;
+      if (frame->pictures > 0)
+        std::println("{} pictures on the ground, {} parts of the scene, {:.1f} MB of heights, {} of those missing; {:.1f} ms for the last frame", frame->pictures, frame->scene_draws, double(frame->relief_bytes) / 1e6,
+                     frame->missing_relief, 1e3 * (frame->times.tiles + frame->times.upload + frame->times.draws + frame->times.labels + frame->times.render));
+      if (const auto &why = (*map)->last_failure(); !why.empty())
+        std::println(stderr, "{}", why);
+      status = frame->missing + frame->missing_relief == 0 ? 0 : 1;
       break;
     }
     (void)co_await vio::sleep(loop, 10ms);
@@ -88,7 +108,7 @@ int main(int argc, char **argv)
 {
   if (argc < 5)
   {
-    std::println(stderr, "tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing [style]]]]");
+    std::println(stderr, "tessera_snapshot out.ppm <lat> <lon> <zoom> [width height [scale [bearing [style [pitch [relief]]]]]]");
     return 2;
   }
   const auto number = [&](int i, double otherwise) { return argc > i ? std::atof(argv[i]) : otherwise; };
@@ -99,7 +119,13 @@ int main(int argc, char **argv)
   options.view.size = {int(number(5, 1024)), int(number(6, 768))};
   options.view.scale = number(7, 1);
   options.view.bearing = number(8, 0) * std::numbers::pi / 180;
+  options.view.pitch = number(10, 0) * std::numbers::pi / 180;
   options.view.normalize();
+  if (argc > 11)
+  {
+    const std::string_view name = argv[11];
+    options.relief = name == "none" ? tessera::relief_look_t::none : name == "ground" ? tessera::relief_look_t::ground : name == "points" ? tessera::relief_look_t::points : tessera::relief_look_t::solid;
+  }
   if (argc > 9)
   {
     const auto styles = tessera::styles();

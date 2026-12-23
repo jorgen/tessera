@@ -33,6 +33,14 @@ if(TESSERA_BUILD_VIEWER)
         SHA256=1fd4d79793984d56ac89928bd677f4bf7b30843aa0ced682ef82ae843031f5cf)
 endif()
 
+# Point clouds, for heights. It is under the AGPL, which this is not: so only where it is asked for.
+if(TESSERA_DEWFALL)
+    CmDepFetchGit(dewfall 3c0b3da
+        https://github.com/jorgen/dewfall.git
+        3c0b3dabe8d0aba6617934dd90e9065d382b4dce
+        SHA256=02fedea9ce7bfb61d4344a6f6bcadc6dff0220298e2743c549e6d93ecba52f91)
+endif()
+
 # webgpu.h in a browser, over navigator.gpu: Dawn's package, the release vui uses.
 if(EMSCRIPTEN)
     CmDepFetchPackage(emdawnwebgpu v20261105.214757

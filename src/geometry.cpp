@@ -160,7 +160,7 @@ private:
   {
     bool any_kind = false;
     std::uint32_t kind_key = none; // the tag that says the kind
-    std::vector<char> kinds; // by the number of a kind, whether it is one of them
+    std::vector<char> kinds;       // by the number of a kind, whether it is one of them
     std::vector<std::pair<std::uint32_t, bool>> flags;
     int admin_level = 0;
   };
@@ -521,6 +521,29 @@ struct builder_t
       add_polygon(shape, 0);
   }
 
+  void add_outline(const mvt::parts_t &parts)
+  {
+    auto &out = mesh.outlines;
+    bool outer_up = true;
+    const auto before = out.rings.size();
+    for (std::size_t i = 0; i < parts.size(); ++i)
+    {
+      const auto ring = parts[i];
+      const auto area = mvt::signed_area(ring);
+      if (ring.size() < 3 || area == 0)
+        continue;
+      if (out.rings.size() == before)
+        outer_up = area > 0;
+      else if ((area > 0) == outer_up)
+        out.buildings.push_back(std::uint32_t(out.rings.size()));
+      for (const auto &p : ring)
+        out.corners.push_back({std::int16_t(std::clamp(p.x, -32768, 32767)), std::int16_t(std::clamp(p.y, -32768, 32767))});
+      out.rings.push_back(std::uint32_t(out.corners.size()));
+    }
+    if (out.rings.size() > before)
+      out.buildings.push_back(std::uint32_t(out.rings.size()));
+  }
+
   // Of a polygon that was cut to its tile already, as the sea is, what goes along the tile's side is
   // no outline but the cut.
   void add_line(std::size_t shape, std::span<const point_t> line, bool outline)
@@ -694,7 +717,8 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
       labels.push_back(i);
       matcher.add(style.labels[i].filter);
     }
-    if (shapes.empty() && labels.empty())
+    const bool raised = !style.buildings.empty() && layer.name == style.buildings;
+    if (shapes.empty() && labels.empty() && !raised)
       continue;
 
     for (const auto &feature : layer.features)
@@ -715,6 +739,12 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
         return {};
       };
 
+      if (raised && feature.type == mvt::geometry_t::polygons)
+      {
+        if (auto ok = read(); !ok)
+          return std::unexpected(ok.error());
+        out.add_outline(parts);
+      }
       matcher.look_at(feature);
       for (std::size_t n = 0; n < shapes.size(); ++n)
       {

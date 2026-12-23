@@ -745,7 +745,7 @@ void main()
     vec4 color_3 = color_1 / 6.0;
     vec4 _S4 = own_last_0();
     float ends_0 = _S4.z;
-    vec4 _S5 = vec4(color_3.xyz * mix(1.0, min(lit_0(v_normal_0), 1.25), _S4.w), color_3.w);
+    vec4 _S5 = vec4(color_3.xyz * mix(1.0, 0.5 + 0.5 * min(lit_0(v_normal_0), 1.2999999523162842), _S4.w), color_3.w);
     float _S6;
     if(ends_0 > 0.0)
     {
@@ -934,6 +934,10 @@ vec4 to_scene_clip_space_0(vec4 p_1)
     _S2[2] = p_1.z * 2.0 - p_1.w;
     return _S2;
 }
+vec4 own_last_0()
+{
+    return vec4(constants_0.soft_0, constants_0.form_0, constants_0.atlas_0);
+}
 vec4 premultiplied_linear_0(vec4 c_0)
 {
     vec3 _S3 = c_0.xyz;
@@ -942,6 +946,8 @@ vec4 premultiplied_linear_0(vec4 c_0)
 }
 layout(location = 0) flat
 out vec4 v_color_0;
+layout(location = 1)
+out vec2 v_corner_0;
 layout(location = 0)
 in ivec2 position_0;
 layout(location = 1)
@@ -952,6 +958,7 @@ struct Point_0
 {
     vec4 position_1;
     vec4 color_1;
+    vec2 corner_0;
 };
 void main()
 {
@@ -959,13 +966,17 @@ void main()
     vec4 place_0 = _S5;
     vec4 _S6 = own_first_0();
     float _S7 = _S5.w;
-    place_0.xy = _S5.xy + (corner_of_0(uint(gl_VertexID)) * 2.0 - 1.0) * max(_S6.z / max(_S7, 0.0010000000474974513), _S6.w) / _S6.xy * _S7;
+    float _S8 = max(_S6.z / max(_S7, 0.0010000000474974513), _S6.w);
     Point_0 out_0;
+    vec2 _S9 = corner_of_0(uint(gl_VertexID)) * 2.0 - 1.0;
+    out_0.corner_0 = _S9;
+    place_0.xy = _S5.xy + _S9 * _S8 / _S6.xy * _S7;
     out_0.position_1 = to_scene_clip_space_0(place_0);
-    out_0.color_1 = premultiplied_linear_0(look_0);
-    Point_0 _S8 = out_0;
+    out_0.color_1 = premultiplied_linear_0(look_0 * own_last_0());
+    Point_0 _S10 = out_0;
     gl_Position = out_0.position_1;
-    v_color_0 = _S8.color_1;
+    v_color_0 = _S10.color_1;
+    v_corner_0 = _S10.corner_0;
     return;
 }
 )glsl";
@@ -976,8 +987,14 @@ layout(location = 0)
 out vec4 entryPointParam_point_fragment_0;
 layout(location = 0) flat
 in vec4 v_color_0;
+layout(location = 1)
+in vec2 v_corner_0;
 void main()
 {
+    if((dot(v_corner_0, v_corner_0)) > 1.2999999523162842)
+    {
+        discard;
+    }
     entryPointParam_point_fragment_0 = v_color_0;
     return;
 }

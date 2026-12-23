@@ -128,6 +128,15 @@ struct label_style_t
   by_zoom_t dot;
 };
 
+// What stands up from the ground of a map with heights.
+struct relief_colors_t
+{
+  color_t building{};
+  color_t plant{};
+  color_t other{};
+  friend bool operator==(const relief_colors_t &, const relief_colors_t &) = default;
+};
+
 struct style_t
 {
   color_t background{};
@@ -136,6 +145,9 @@ struct style_t
   std::vector<label_style_t> labels;
   // The tag to take a name from before `name`, such as "name_en".
   std::string language;
+  // The tiles' layer whose polygons are buildings.
+  std::string buildings = "buildings";
+  relief_colors_t relief;
 };
 
 // Looks for OpenStreetMap's own vector tiles, which follow the Shortbread schema

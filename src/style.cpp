@@ -26,10 +26,9 @@ float by_zoom_t::at(double zoom) const noexcept
 
 bool same_tiles(const style_t &a, const style_t &b)
 {
-  return a.shapes == b.shapes && a.language == b.language &&
+  return a.shapes == b.shapes && a.language == b.language && a.buildings == b.buildings &&
          std::ranges::equal(a.labels, b.labels,
-                            [](const label_style_t &one, const label_style_t &other)
-                            { return one.filter == other.filter && one.along == other.along && one.field == other.field && one.capitals == other.capitals; });
+                            [](const label_style_t &one, const label_style_t &other) { return one.filter == other.filter && one.along == other.along && one.field == other.field && one.capitals == other.capitals; });
 }
 
 namespace
@@ -63,8 +62,7 @@ struct builder_t
 
   layer_t &line(filter_t filter, color_t color, by_zoom_t width, float zoom_from = 0, float least_area = 0)
   {
-    return style.layers.emplace_back(
-      layer_t{.shape = shape(shape_kind_t::line, std::move(filter), least_area), .color = color, .width = std::move(width), .zoom_from = zoom_from, .shift = {}});
+    return style.layers.emplace_back(layer_t{.shape = shape(shape_kind_t::line, std::move(filter), least_area), .color = color, .width = std::move(width), .zoom_from = zoom_from, .shift = {}});
   }
 };
 
@@ -85,10 +83,20 @@ color_t mix(color_t a, color_t b, float part)
   return a;
 }
 
+// Walls and trees are a little darker than the same thing is as a patch of the map: light falls on
+// them, and they have to stand out from it.
+relief_colors_t relief_of(color_t building, color_t wood, color_t land)
+{
+  const color_t ink{0, 0, 0, 1};
+  const bool dark = land[0] + land[1] + land[2] < 1.5f;
+  return {.building = mix(building, {1, 1, 1, 1}, 0.12f), .plant = dark ? mix(wood, {0.45f, 0.6f, 0.5f, 1}, 0.25f) : mix(mix(wood, {0.25f, 0.45f, 0.2f, 1}, 0.4f), ink, 0.05f), .other = mix(land, ink, 0.25f)};
+}
+
 style_t shortbread(const palette_t &p)
 {
   builder_t b;
   b.style.background = p.land;
+  b.style.relief = relief_of(p.building, p.wood, p.land);
 
   // The ground.
   b.fill({.layer = "land", .kinds = {"residential", "garages", "village_green"}}, p.built_up);
@@ -178,11 +186,8 @@ style_t shortbread(const palette_t &p)
   label({.filter = {.layer = "water_polygons_labels", .kinds = {"water", "river", "glacier", "reservoir"}}, .size = {{{8, 11}, {15, 14}}}, .color = p.text_water, .zoom_from = 8});
   label({.filter = {.layer = "public_transport", .kinds = {"station"}}, .size = {{{13, 11}, {17, 14}}}, .color = p.text_road, .bold = true, .zoom_from = 13});
   label({.filter = {.layer = "street_labels", .kinds = {"motorway", "trunk", "primary", "secondary"}}, .size = {{{12, 10.5f}, {18, 16}}}, .color = p.text_road, .along = true, .zoom_from = 12});
-  label({.filter = {.layer = "street_labels", .kinds = {"tertiary", "residential", "unclassified", "living_street", "pedestrian"}},
-         .size = {{{14, 10.5f}, {18, 15}}},
-         .color = p.text_road,
-         .along = true,
-         .zoom_from = 14});
+  label(
+    {.filter = {.layer = "street_labels", .kinds = {"tertiary", "residential", "unclassified", "living_street", "pedestrian"}}, .size = {{{14, 10.5f}, {18, 15}}}, .color = p.text_road, .along = true, .zoom_from = 14});
   label({.filter = {.layer = "water_lines_labels", .kinds = {"river", "canal"}}, .size = {{{12, 11}, {18, 14}}}, .color = p.text_water, .along = true, .zoom_from = 12});
   label({.filter = {.layer = "place_labels", .kinds = {"quarter", "neighbourhood", "hamlet", "island", "locality"}}, .size = {{{13, 10.5f}, {17, 14}}}, .color = p.text_soft, .zoom_from = 13});
   return std::move(b.style);
@@ -205,6 +210,7 @@ style_t fjord(const fjord_palette_t &p)
 {
   builder_t b;
   b.style.background = p.land;
+  b.style.relief = relief_of(p.building, p.wood, p.land);
 
   // The ground, all of it close to the paper: what covers most of the picture is what should be
   // noticed least. A few pixels' worth of wood or clearing is only grain, and is left out.
@@ -342,23 +348,100 @@ style_t fjord(const fjord_palette_t &p)
     style.priority = int(b.style.labels.size());
     b.style.labels.push_back(std::move(style));
   };
-  label({.filter = {.layer = "boundary_labels", .admin_level = 2}, .size = {{{2, 10}, {4, 13}, {7, 18}}}, .color = p.text_place, .bold = true, .zoom_from = 1.5f, .zoom_to = 7, .capitals = true, .spacing = 0.12f, .least_size = 28, .room = 5, .wrap = 9});
-  label({.filter = {.layer = "place_labels", .kinds = {"capital"}}, .size = {{{4, 12.5f}, {8, 17}, {12, 24}}}, .color = p.text, .bold = true, .zoom_from = 4, .zoom_to = 13.5f, .room = 5, .dot = {{{4, 5.5f}, {8.9f, 6.5f}, {9, 0}}}});
-  label({.filter = {.layer = "place_labels", .kinds = {"state_capital", "city"}}, .size = {{{5, 11.5f}, {8, 14.5f}, {12, 21}}}, .color = p.text, .bold = true, .zoom_from = 4.6f, .zoom_to = 13.5f, .room = 6, .dot = {{{5, 4}, {8.9f, 5}, {9, 0}}}});
-  label({.filter = {.layer = "place_labels", .kinds = {"town"}}, .size = {{{7, 11.5f}, {10, 13.5f}, {14, 18}}}, .color = p.text, .zoom_from = 7, .zoom_to = 15, .room = 8, .wrap = 9, .dot = {{{7, 3}, {8.9f, 3.5f}, {9, 0}}}});
-  label({.filter = {.layer = "street_labels", .kinds = {"motorway", "trunk"}}, .size = {{{10, 9.5f}, {16, 11.5f}}}, .color = p.shield_great_text, .bold = true, .along = true, .zoom_from = 10, .field = "ref", .room = 14, .plate = p.shield_great, .plate_edge = p.shield_great_edge});
+  label({.filter = {.layer = "boundary_labels", .admin_level = 2},
+         .size = {{{2, 10}, {4, 13}, {7, 18}}},
+         .color = p.text_place,
+         .bold = true,
+         .zoom_from = 1.5f,
+         .zoom_to = 7,
+         .capitals = true,
+         .spacing = 0.12f,
+         .least_size = 28,
+         .room = 5,
+         .wrap = 9});
+  label({.filter = {.layer = "place_labels", .kinds = {"capital"}},
+         .size = {{{4, 12.5f}, {8, 17}, {12, 24}}},
+         .color = p.text,
+         .bold = true,
+         .zoom_from = 4,
+         .zoom_to = 13.5f,
+         .room = 5,
+         .dot = {{{4, 5.5f}, {8.9f, 6.5f}, {9, 0}}}});
+  label({.filter = {.layer = "place_labels", .kinds = {"state_capital", "city"}},
+         .size = {{{5, 11.5f}, {8, 14.5f}, {12, 21}}},
+         .color = p.text,
+         .bold = true,
+         .zoom_from = 4.6f,
+         .zoom_to = 13.5f,
+         .room = 6,
+         .dot = {{{5, 4}, {8.9f, 5}, {9, 0}}}});
+  label(
+    {.filter = {.layer = "place_labels", .kinds = {"town"}}, .size = {{{7, 11.5f}, {10, 13.5f}, {14, 18}}}, .color = p.text, .zoom_from = 7, .zoom_to = 15, .room = 8, .wrap = 9, .dot = {{{7, 3}, {8.9f, 3.5f}, {9, 0}}}});
+  label({.filter = {.layer = "street_labels", .kinds = {"motorway", "trunk"}},
+         .size = {{{10, 9.5f}, {16, 11.5f}}},
+         .color = p.shield_great_text,
+         .bold = true,
+         .along = true,
+         .zoom_from = 10,
+         .field = "ref",
+         .room = 14,
+         .plate = p.shield_great,
+         .plate_edge = p.shield_great_edge});
   label({.filter = {.layer = "place_labels", .kinds = {"village"}}, .size = {{{10, 11.5f}, {15, 16}}}, .color = p.text, .zoom_from = 10, .zoom_to = 16, .room = 6, .wrap = 9});
-  label({.filter = {.layer = "place_labels", .kinds = {"suburb"}}, .size = {{{11, 10}, {15, 13.5f}}}, .color = p.text_place, .bold = true, .zoom_from = 11, .zoom_to = 15.6f, .capitals = true, .spacing = 0.09f, .room = 10, .wrap = 9});
-  label({.filter = {.layer = "water_polygons_labels", .kinds = {"water", "river", "reservoir"}}, .size = {{{6, 11}, {15, 14.5f}}}, .color = p.text_water, .zoom_from = 6, .italic = true, .spacing = 0.03f, .least_size = 46, .room = 6, .wrap = 7});
+  label({.filter = {.layer = "place_labels", .kinds = {"suburb"}},
+         .size = {{{11, 10}, {15, 13.5f}}},
+         .color = p.text_place,
+         .bold = true,
+         .zoom_from = 11,
+         .zoom_to = 15.6f,
+         .capitals = true,
+         .spacing = 0.09f,
+         .room = 10,
+         .wrap = 9});
+  label({.filter = {.layer = "water_polygons_labels", .kinds = {"water", "river", "reservoir"}},
+         .size = {{{6, 11}, {15, 14.5f}}},
+         .color = p.text_water,
+         .zoom_from = 6,
+         .italic = true,
+         .spacing = 0.03f,
+         .least_size = 46,
+         .room = 6,
+         .wrap = 7});
   label({.filter = {.layer = "public_transport", .kinds = {"station"}}, .size = {{{14, 11.5f}, {17, 14}}}, .color = p.text_road, .bold = true, .zoom_from = 14, .wrap = 8, .dot = {{{14, 5}, {17, 7}}}});
-  label({.filter = {.layer = "street_labels", .kinds = {"primary", "secondary"}}, .size = {{{12, 9}, {16, 11}}}, .color = p.shield_text, .bold = true, .along = true, .zoom_from = 12.5f, .field = "ref", .room = 18, .plate = p.shield, .plate_edge = p.shield_edge});
+  label({.filter = {.layer = "street_labels", .kinds = {"primary", "secondary"}},
+         .size = {{{12, 9}, {16, 11}}},
+         .color = p.shield_text,
+         .bold = true,
+         .along = true,
+         .zoom_from = 12.5f,
+         .field = "ref",
+         .room = 18,
+         .plate = p.shield,
+         .plate_edge = p.shield_edge});
   label({.filter = {.layer = "street_labels", .kinds = {"motorway", "trunk", "primary", "secondary"}}, .size = {{{13, 11}, {18, 16}}}, .color = p.text_road, .along = true, .zoom_from = 13, .spacing = 0.02f});
-  label({.filter = {.layer = "street_labels", .kinds = {"tertiary", "residential", "unclassified", "living_street", "pedestrian"}}, .size = {{{14, 10.5f}, {18, 15}}}, .color = p.text_road, .along = true, .zoom_from = 14.3f, .spacing = 0.02f});
+  label({.filter = {.layer = "street_labels", .kinds = {"tertiary", "residential", "unclassified", "living_street", "pedestrian"}},
+         .size = {{{14, 10.5f}, {18, 15}}},
+         .color = p.text_road,
+         .along = true,
+         .zoom_from = 14.3f,
+         .spacing = 0.02f});
   label({.filter = {.layer = "water_lines_labels", .kinds = {"river", "canal"}}, .size = {{{12, 11}, {18, 14}}}, .color = p.text_water, .along = true, .zoom_from = 12, .italic = true, .spacing = 0.05f});
   label({.filter = {.layer = "pois", .key = "leisure", .kinds = {"park"}}, .size = {{{15, 11}, {18, 14}}}, .color = p.text_green, .zoom_from = 15, .italic = true, .room = 6, .wrap = 7});
   label({.filter = {.layer = "place_labels", .kinds = {"quarter", "neighbourhood", "hamlet", "island"}}, .size = {{{13, 10.5f}, {17, 14}}}, .color = p.text_soft, .zoom_from = 13, .room = 8, .wrap = 8});
-  label({.filter = {.layer = "pois", .key = "tourism", .kinds = {"museum", "attraction", "gallery", "zoo"}}, .size = {{{16, 11}, {18, 13}}}, .color = p.text_place, .zoom_from = 16, .room = 6, .wrap = 7, .dot = {{{16, 4}, {18, 5}}}});
-  label({.filter = {.layer = "pois", .key = "amenity", .kinds = {"theatre", "library", "townhall", "university", "hospital", "place_of_worship", "arts_centre"}}, .size = {{{16, 10.5f}, {18, 13}}}, .color = p.text_place, .zoom_from = 16.3f, .room = 8, .wrap = 7, .dot = {{{16, 4}, {18, 5}}}});
+  label({.filter = {.layer = "pois", .key = "tourism", .kinds = {"museum", "attraction", "gallery", "zoo"}},
+         .size = {{{16, 11}, {18, 13}}},
+         .color = p.text_place,
+         .zoom_from = 16,
+         .room = 6,
+         .wrap = 7,
+         .dot = {{{16, 4}, {18, 5}}}});
+  label({.filter = {.layer = "pois", .key = "amenity", .kinds = {"theatre", "library", "townhall", "university", "hospital", "place_of_worship", "arts_centre"}},
+         .size = {{{16, 10.5f}, {18, 13}}},
+         .color = p.text_place,
+         .zoom_from = 16.3f,
+         .room = 8,
+         .wrap = 7,
+         .dot = {{{16, 4}, {18, 5}}}});
   label({.filter = {.layer = "addresses", .key = "housenumber"}, .size = {{{17, 9.5f}, {19, 12}}}, .color = p.text_soft, .zoom_from = 17, .field = "housenumber", .room = 5});
   return std::move(b.style);
 }

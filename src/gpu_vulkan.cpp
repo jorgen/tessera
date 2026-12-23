@@ -793,7 +793,7 @@ public:
     }
     for (const auto &part : scene)
     {
-      if (part.picture)
+      if (part.type == scene_type_t::ground)
         slot.held.push_back(_canvases.find(part.picture.id)->second);
     }
     const auto extent = canvas->picture->extent;

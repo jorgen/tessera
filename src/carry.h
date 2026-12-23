@@ -58,18 +58,23 @@ void each_field(T &value, Function &&f)
   }
   else if constexpr (std::is_same_v<type, style_t>)
   {
-    auto &[background, shapes, layers, labels, language] = value;
-    f(background), f(shapes), f(layers), f(labels), f(language);
+    auto &[background, shapes, layers, labels, language, buildings, relief] = value;
+    f(background), f(shapes), f(layers), f(labels), f(language), f(buildings), f(relief);
   }
   else if constexpr (std::is_same_v<type, tile_label_t>)
   {
     auto &[style, text, points, population, area] = value;
     f(style), f(text), f(points), f(population), f(area);
   }
+  else if constexpr (std::is_same_v<type, outlines_t>)
+  {
+    auto &[corners, rings, buildings] = value;
+    f(corners), f(rings), f(buildings);
+  }
   else if constexpr (std::is_same_v<type, tile_mesh_t>)
   {
-    auto &[vertices, indices, segments, shapes, labels] = value;
-    f(vertices), f(indices), f(segments), f(shapes), f(labels);
+    auto &[vertices, indices, segments, shapes, labels, outlines] = value;
+    f(vertices), f(indices), f(segments), f(shapes), f(labels), f(outlines);
   }
   else
   {

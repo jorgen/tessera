@@ -1,10 +1,11 @@
 // A map in a window. vui gives the window, the controls and the input; tessera makes the
 // device, lends it to vui, and draws the map into a picture that vui shows as a texture.
 //
-//   tessera_viewer [<lat> <lon> <zoom> [milliseconds]]
+//   tessera_viewer [<lat> <lon> <zoom> [milliseconds [pitch in degrees]]]
 //
-// Drag to move, wheel to zoom, drag with the right button to turn. The button that names the look goes
-// on to the next one. With a number of milliseconds it closes by itself. In a browser what is shown is
+// Drag to move, wheel to zoom, drag with the right button to turn, and up and down to lean back. The
+// button that names the look goes on to the next one, and with heights (heights.h) so does the one
+// that names what is shown of them. With a number of milliseconds it closes by itself. In a browser what is shown is
 // in the page's address instead, two fingers move, zoom and turn, and viewer_page.h is what it has to
 // do with the page. In the environment: TESSERA_TILES is another place to get tiles from, a URL with
 // {z}, {x} and {y} in it, TESSERA_APPLICATION what the program calls itself to that server, and
@@ -23,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <vio/operation/sleep.h>
 #include <vio/run.h>
@@ -33,6 +35,7 @@
 #include <tessera/gpu/api.h>
 #include <tessera/map.h>
 
+#include "heights.h"
 #include "viewer_gpu.h"
 #if defined(__EMSCRIPTEN__)
 #include "viewer_page.h"
@@ -158,15 +161,29 @@ struct viewer_t
   tessera::view_t camera;
   // Which of tessera::styles().
   std::size_t look = 0;
+  // Whether there are heights, what of them is shown, and whose they are.
+  bool heights = false;
+  std::size_t relief = 0;
+  std::string credit = "\u00a9 OpenStreetMap contributors";
 
   vui::input_source_t area;
-  knob_t closer, further, north, theme;
+  knob_t closer, further, north, tilt, theme, stand;
+
+  struct relief_name_t
+  {
+    tessera::relief_look_t look;
+    const char *name;
+  };
+  static constexpr relief_name_t reliefs[] = {{tessera::relief_look_t::solid, "Buildings"}, {tessera::relief_look_t::points, "Points"}, {tessera::relief_look_t::ground, "Hills"}, {tessera::relief_look_t::none, "Level"}};
 
   vui::scope_t *scope = nullptr;
   // Where a zoom is going, and the pixel it leaves in place.
   double zoom_to = 0;
   tessera::pixel_t anchor;
   bool gliding = false;
+  // Where the camera is leaning to.
+  double pitch_to = 0;
+  bool leaning = false;
 
   // The view runs once for a frame however many events came before it, and before the toolkit draws.
   // So this is where the map is drawn: once for a frame that shows it, and never otherwise.
@@ -180,8 +197,8 @@ struct viewer_t
     const auto &frame = painter->frame;
     const auto place = tessera::to_lat_lon(camera.center);
     std::string status = std::format("{:.4f}, {:.4f}  zoom {:.1f}", place.lat, place.lon, camera.zoom);
-    if (frame.missing > 0)
-      status += std::format("  loading {}", frame.missing);
+    if (frame.missing + frame.missing_relief > 0)
+      status += std::format("  loading {}", frame.missing + frame.missing_relief);
     if (!painter->error.empty())
       status = painter->error;
     const auto look_name = tessera::styles()[look].name;
@@ -189,6 +206,14 @@ struct viewer_t
     const auto note = [colors = plate_colors(dark)](std::string text)
     { return vui::box_t{.color = colors.plate, .radius = 6, .padding = {8, 3}, .children = {vui::text_t{.text = std::move(text), .size = 12, .color = colors.ink}}}; };
     const vui::extent_t all{room.width, room.height};
+    std::vector<vui::node_t> knobs;
+    knobs.push_back(vui::mount(closer, {.label = "+", .size = 18, .dark = dark}));
+    knobs.push_back(vui::mount(further, {.label = "\u2212", .size = 18, .dark = dark}));
+    knobs.push_back(vui::mount(north, {.label = "N", .dark = dark}));
+    knobs.push_back(vui::mount(tilt, {.label = camera.pitch > 0 ? "2D" : "3D", .dark = dark}));
+    knobs.push_back(vui::mount(theme, {.label = title_of(look_name), .dark = dark}));
+    if (heights)
+      knobs.push_back(vui::mount(stand, {.label = reliefs[relief].name, .dark = dark}));
     // A box that clips has the size it is given, not that of the picture that follows it.
     return vui::box_t{.size = {1, 1},
                       .color = clear,
@@ -199,20 +224,11 @@ struct viewer_t
                       .clip = true,
                       .children = {
                         vui::texture_t{.size = all, .texture = painter->picture},
-                        vui::at_t{.x = 12,
-                                  .y = 12,
-                                  .children = {vui::column_t{.gap = 6,
-                                                             .children =
-                                                               {
-                                                                 vui::mount(closer, {.label = "+", .size = 18, .dark = dark}),
-                                                                 vui::mount(further, {.label = "\u2212", .size = 18, .dark = dark}),
-                                                                 vui::mount(north, {.label = "N", .dark = dark}),
-                                                                 vui::mount(theme, {.label = title_of(look_name), .dark = dark}),
-                                                               }}}},
+                        vui::at_t{.x = 12, .y = 12, .children = {vui::column_t{.gap = 6, .children = std::move(knobs)}}},
                         vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::start, .align_y = vui::align_t::end, .children = {note(std::move(status))}},
 #if !defined(__EMSCRIPTEN__)
                         // The licence of the data asks for this to be shown. The page shows its own, with a link.
-                        vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::end, .align_y = vui::align_t::end, .children = {note("\u00a9 OpenStreetMap contributors")}},
+                        vui::box_t{.size = all, .color = clear, .padding = {8, 8}, .align_x = vui::align_t::end, .align_y = vui::align_t::end, .children = {note(credit)}},
 #endif
                       }};
   }
@@ -267,6 +283,37 @@ struct viewer_t
   }
 #endif
 
+  vui::behaviour_t lean(vui::scope_t &in)
+  {
+    leaning = true;
+    auto before = std::chrono::steady_clock::now();
+    while (co_await vio::sleep(in.loop(), 8ms, in.token()))
+    {
+      const auto now = std::chrono::steady_clock::now();
+      const double part = 1 - std::exp(-std::chrono::duration<double>(now - before).count() / 0.1);
+      before = now;
+      const double left = pitch_to - camera.pitch;
+      camera.pitch = std::abs(left) < 0.002 ? pitch_to : camera.pitch + left * part;
+      if (camera.pitch == pitch_to)
+        break;
+    }
+    leaning = false;
+  }
+
+  // The camera goes round a place on the ground, and follows that over the hills: not at once, or
+  // every wall and bump would be felt.
+  vui::behaviour_t follow(vui::scope_t &in)
+  {
+    while (co_await vio::sleep(in.loop(), 16ms, in.token()))
+    {
+      const double left = painter->map().height(camera.center) - camera.ground;
+      if (std::abs(left) < 0.05)
+        continue;
+      camera.ground += std::abs(left) < 0.1 ? left : left * 0.12;
+      in.invalidate();
+    }
+  }
+
   vui::behaviour_t glide(vui::scope_t &in)
   {
     gliding = true;
@@ -318,10 +365,13 @@ struct viewer_t
       });
 #endif
 
+    if (heights)
+      in.spawn(follow(in));
+
     auto drags = vui::subscribe<vui::drag_event_t>(area);
     auto wheels = vui::subscribe<vui::wheel_event_t>(area);
     auto buttons = vui::subscribe<vui::mouse_event_t>(area);
-    auto presses = vui::subscribe<vui::press_event_t>(closer.press, further.press, north.press, theme.press);
+    auto presses = vui::subscribe<vui::press_event_t>(closer.press, further.press, north.press, tilt.press, theme.press, stand.press);
     auto events = vui::merge(in, drags, wheels, buttons, presses);
     tessera::pixel_t held;
     std::optional<tessera::pixel_t> turning;
@@ -364,6 +414,8 @@ struct viewer_t
         {
           camera = seen();
           camera.turn_about(middle(), camera.bearing + (at.x - turning->x) * 0.005 / camera.scale);
+          if (!leaning)
+            camera.pitch = std::clamp(camera.pitch - (at.y - turning->y) * 0.005 / camera.scale, 0.0, tessera::view_t::pitch_most);
           turning = at;
         }
       }
@@ -377,6 +429,17 @@ struct viewer_t
         {
           camera = seen();
           camera.turn_about(middle(), 0);
+        }
+        else if (press->source == &tilt.press)
+        {
+          pitch_to = camera.pitch > 0 ? 0.0 : 0.96;
+          if (!leaning)
+            in.spawn(lean(in));
+        }
+        else if (press->source == &stand.press)
+        {
+          relief = (relief + 1) % std::size(reliefs);
+          painter->map().set_relief(reliefs[relief].look);
         }
         else
         {
@@ -434,7 +497,13 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
   if (const char *name = std::getenv("TESSERA_APPLICATION"))
     from.application = name;
   const auto source = tessera::make_http_source(loop, from);
-  auto map = tessera::map_t::create(loop, *gpu->device, *source);
+  vio::thread_pool_t pool(2);
+  const auto survey = co_await survey_from_environment(loop, pool);
+  if (!survey)
+    std::println(stderr, "no heights: {}", survey.error());
+  tessera::map_config_t looks;
+  looks.survey = survey ? survey->get() : nullptr;
+  auto map = tessera::map_t::create(loop, *gpu->device, *source, std::move(looks));
   if (!map)
   {
     std::println(stderr, "{}", map.error());
@@ -453,6 +522,9 @@ vio::task_t<int> run(vio::event_loop_t &loop, const options_t &options)
     viewer_t viewer;
     viewer.painter = &painter;
     viewer.camera = options.camera;
+    viewer.heights = survey && *survey;
+    if (const char *whose = std::getenv("TESSERA_DEW_CREDIT"); whose && viewer.heights)
+      viewer.credit += std::format(", {}", whose);
     vui::run_config_t config;
     gpu->lend(config);
     config.on_renderer = [&ours, asked = tessera::gpu::name_of(gpu->api)](std::string_view what)
@@ -486,6 +558,7 @@ int main(int argc, char **argv)
 #if defined(__EMSCRIPTEN__)
   options.camera = page::place(options.camera).value_or(options.camera);
 #endif
+  options.camera.pitch = argc > 5 ? std::atof(argv[5]) * std::numbers::pi / 180 : 0;
   options.limit = std::chrono::milliseconds(argc > 4 ? std::atoi(argv[4]) : 0);
   // A copy, since in a browser main() returns before any of it has run.
   return vio::run([options](vio::event_loop_t &loop) { return run(loop, options); });

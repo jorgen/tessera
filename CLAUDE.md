@@ -40,6 +40,24 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   (`same_tiles`).
 - Only vio's public API, as in vui.
 
+## Leant back, and with heights
+
+- A flat map with no survey is one `render()`, as before. Else `map.cpp` draws it flat into two to four
+  pictures (`src/ground.h`), each a strip of the ground that is finer the nearer it is, and lays those
+  on the ground in a scene (`gpu::scene_draw_t`). So a layer of a style never knows that it is leant,
+  and a level picture's zoom is the view's: only its `scale` is its own.
+- The ground is drawn once for each picture with the same vertices, the furthest first. That relies on
+  equal depths passing the test.
+- Heights are metres; a pixel is `view_t::metre_pixels()` of them. `view_t::ground` is the program's
+  to set, from `map_t::height`: the camera goes round a place that high.
+- `survey_t` is all the core knows of a point cloud. Dewfall is in `src/dewfall` alone, behind
+  `TESSERA_DEWFALL`, for its licence. `TESSERA_BUILD_TESTS` tests the core with a survey of its own.
+- A tile of ground is made from its parent's, so they load from the coarsest down. From the map's
+  deepest zoom on it also waits for the outlines of the houses, to know a roof from a tree: most scans
+  tell only the ground apart.
+- dewfall 3c0b3da gives nothing for a branch of its tree with no coarser copy, and no error. So
+  `dew_survey.cpp` asks a finer level for the parts of a tile that come back empty.
+
 ## In a browser
 
 - With emsdk active: `emcmake cmake -G Ninja -B build-web -DCMAKE_BUILD_TYPE=Release`, build, and

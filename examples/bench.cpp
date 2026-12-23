@@ -403,7 +403,7 @@ vio::task_t<void> measure_frames(vio::event_loop_t &loop, gpu::device_t &device,
       {
         for (int step = 0; step < steps; ++step)
         {
-          // A frame waits for the GPU when it is three behind, which is no work of the CPU's: so let
+          // A frame waits for the GPU when it is too far behind, which is no work of the CPU's: so let
           // it finish.
           (void)device.read(*tiny);
           const auto before = allocations;

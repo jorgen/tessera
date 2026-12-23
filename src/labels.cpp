@@ -409,8 +409,32 @@ struct placer_t
 };
 } // namespace
 
-placed_labels_t place_labels(const view_t &view, const style_t &style, std::span<const label_tile_t> tiles, text_engine_t &text)
+placed_labels_t place_labels(const view_t &view, const style_t &style, std::span<const label_tile_t> tiles, text_engine_t &text, const std::function<double(world_t)> &height)
 {
+  const bool level = view.pitch == 0 && !height;
+  // The camera, in pixels of the level map from the center and up from it.
+  const double camera = view_t::camera_heights * view.size.height;
+  // Whether a hill is before a place: the way from there to the camera, looked at more closely where it
+  // is nearer the ground.
+  const auto hidden = [&](world_t at, double altitude)
+  {
+    if (!height || view.pitch == 0)
+      return false;
+    const double pixels = view.world_pixels();
+    const double metre = view.metre_pixels();
+    const double back = camera * std::sin(view.pitch);
+    const world_t eye{view.center.x + back * std::sin(view.bearing) / pixels, view.center.y + back * std::cos(view.bearing) / pixels};
+    const double up = view.ground + camera * std::cos(view.pitch) / metre;
+    for (int i = 1; i <= 12; ++i)
+    {
+      const double t = i * i / 200.0;
+      // The ground is drawn a little otherwise than it is known here.
+      const double over = altitude + (up - altitude) * t + 4 / metre;
+      if (height({at.x + (eye.x - at.x) * t, at.y + (eye.y - at.y) * t}) > over)
+        return true;
+    }
+    return false;
+  };
   std::vector<candidate_t> candidates;
   std::vector<pixel_t> points;
   const double margin = 200 * view.scale;
@@ -442,18 +466,28 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
           continue;
       }
       const auto first = std::uint32_t(points.size());
+      bool before = true; // the camera, all of it
       pixel_t low{1e300, 1e300};
       pixel_t high{-1e300, -1e300};
       for (const auto &p : label.points)
       {
-        const pixel_t pixel{corner.x + p.x * cos - p.y * sin, corner.y + p.x * sin + p.y * cos};
+        pixel_t pixel{corner.x + p.x * cos - p.y * sin, corner.y + p.x * sin + p.y * cos};
+        if (!level)
+        {
+          const world_t world{std::exp2(-id.z) * id.x + wrap + p.x * size, std::exp2(-id.z) * id.y + p.y * size};
+          const auto seen = view.project(world, height ? height(world) : 0.0);
+          before = before && seen.away > 0.1;
+          pixel = {seen.x, seen.y};
+        }
         low = {std::min(low.x, pixel.x), std::min(low.y, pixel.y)};
         high = {std::max(high.x, pixel.x), std::max(high.y, pixel.y)};
         points.push_back(pixel);
       }
       // A name at a point may reach in from outside; one along a line has its middle on the picture.
       const double reach = look.along ? 0 : margin;
-      if (high.x < -reach || high.y < -reach || low.x > view.size.width + reach || low.y > view.size.height + reach)
+      const auto middle = label.points[label.points.size() / 2];
+      const world_t world{std::exp2(-id.z) * id.x + wrap + middle.x * size, std::exp2(-id.z) * id.y + middle.y * size};
+      if (!before || high.x < -reach || high.y < -reach || low.x > view.size.width + reach || low.y > view.size.height + reach || (!level && hidden(world, height ? height(world) : 0.0)))
         points.resize(first);
       else
         candidates.push_back({&label, &look, first, std::uint32_t(label.points.size()), start_of(label.text)});
