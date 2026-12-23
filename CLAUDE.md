@@ -54,10 +54,3 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   `label_t` or the like does not compile for the web, nor in `test_carry.cpp`, until it is there too.
   A worker that cannot start leaves its work to the page.
 - `web/fonts` are DejaVu Sans, cut down (`fonts-license.txt`). `text.cpp` finds them where Linux has them.
-
-## Patches
-
-- `patches/` is what vio and vui need until their pins have it; cmake-dep applies it.
-  `vio-host-wait.patch`: a download stood still while a window waited (Windows).
-  `vui-webgpu-device.patch`: vui's WebGPU renderer takes the program's device and shows its texture,
-  and a finger is a pointer. After changing one, or a pin: the lock, with `-DEMSCRIPTEN=ON` as well.

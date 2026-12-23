@@ -26,12 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The patches are part of the key: what is unpacked has them in it.
       - name: Cache 3rdparty dependencies
         uses: actions/cache@v4
         with:
           path: 3rdparty
-          key: 3rdparty-web-${{ hashFiles('cmake/3rdPartyPackages.cmake', 'cmake/cmdep.lock', 'patches/*.patch') }}
+          key: 3rdparty-web-${{ hashFiles('cmake/3rdPartyPackages.cmake', 'cmake/cmdep.lock') }}
           restore-keys: 3rdparty-web-
 
       - name: Install emsdk

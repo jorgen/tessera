@@ -1,13 +1,11 @@
 # Dependencies, included by CmDepFetch (and by `cmdep` in script mode). To build against a checkout
 # instead of a pin: -DCMDEP_SOURCE_DIR_VIO=<dir>, -DCMDEP_SOURCE_DIR_VUI=<dir>.
 
-# The event loop, coroutines, HTTPS and thread pool. The pin vui uses. The patch hands a socket's
-# wait to Windows before a host (vui) waits in place of the loop, or downloads stand still.
-CmDepFetchGit(vio e090d73
+# The event loop, coroutines, HTTPS and thread pool. The pin vui uses.
+CmDepFetchGit(vio 4e24c15
     https://github.com/jorgen/vio.git
-    e090d7367091879be37cea468124e2f8706338cf
-    SHA256=f13c8dc5a2012ad41da13843c38e7eb1fca3a8573dcfa4a384b6c34d896eaf38
-    PATCHES ../patches/vio-host-wait.patch)
+    4e24c1506dd3d4db9f7bcfc2d3ff4ab1ca86133f
+    SHA256=8e7848e76c53a07ada6e61ec8907ef0154ebc888519a5ce594697ba1ad5c9d62)
 
 # Declarations only: the loader is opened at run time, so no Vulkan SDK is needed.
 CmDepFetchPackage(vulkan_headers 1.4.350.1
@@ -27,14 +25,12 @@ CmDepFetchPackage(harfbuzz 15.1.0
     https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz
     SHA256=0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d)
 
-# The viewer's window and controls. The library does not use it. The patch lends its WebGPU renderer a
-# device, and makes a finger its pointer.
+# The viewer's window and controls. The library does not use it.
 if(TESSERA_BUILD_VIEWER)
-    CmDepFetchGit(vui 08cb53f
+    CmDepFetchGit(vui 4de732c
         https://github.com/jorgen/vui.git
-        08cb53fa966ae2116f780013cb5af705946a8403
-        SHA256=a62509f0ac455e7b4ec6786bc7d905c9dda02ec6db7778d3bd7f635686b20b3f
-        PATCHES ../patches/vui-webgpu-device.patch)
+        4de732c8c2d53dc8ceed0f181d9cdd54d8f23744
+        SHA256=1fd4d79793984d56ac89928bd677f4bf7b30843aa0ced682ef82ae843031f5cf)
 endif()
 
 # webgpu.h in a browser, over navigator.gpu: Dawn's package, the release vui uses.
