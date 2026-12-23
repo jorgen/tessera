@@ -2,11 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <numbers>
 #include <optional>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 
 namespace tessera
@@ -29,7 +27,7 @@ public:
     : _cell(cell)
     , _columns(int(float(size.width) / cell) + 1)
     , _rows(int(float(size.height) / cell) + 1)
-    , _cells(std::size_t(_columns) * std::size_t(_rows))
+    , _cells(std::size_t(_columns) * std::size_t(_rows), none)
   {
   }
 
@@ -39,10 +37,10 @@ public:
     each_cell(box,
               [&](std::size_t cell)
               {
-                for (const auto index : _cells[cell])
+                for (auto at = _cells[cell]; clear && at != none; at = _entries[at].next)
                 {
-                  const auto &other = _boxes[index];
-                  clear = clear && !(box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom);
+                  const auto &other = _entries[at].box;
+                  clear = !(box.left < other.right && other.left < box.right && box.top < other.bottom && other.top < box.bottom);
                 }
               });
     return clear;
@@ -50,12 +48,23 @@ public:
 
   void take(const box_t &box)
   {
-    const auto index = std::uint32_t(_boxes.size());
-    _boxes.push_back(box);
-    each_cell(box, [&](std::size_t cell) { _cells[cell].push_back(index); });
+    each_cell(box,
+              [&](std::size_t cell)
+              {
+                _entries.push_back({box, _cells[cell]});
+                _cells[cell] = std::uint32_t(_entries.size() - 1);
+              });
   }
 
 private:
+  static constexpr std::uint32_t none = ~std::uint32_t(0);
+  // A box in one cell, and the one that came to that cell before it.
+  struct entry_t
+  {
+    box_t box;
+    std::uint32_t next = none;
+  };
+
   template <typename Function>
   void each_cell(const box_t &box, Function &&function) const
   {
@@ -73,16 +82,29 @@ private:
   float _cell;
   int _columns;
   int _rows;
-  std::vector<std::vector<std::uint32_t>> _cells;
-  std::vector<box_t> _boxes;
+  std::vector<std::uint32_t> _cells; // the last entry of each
+  std::vector<entry_t> _entries;
 };
 
+// A name that may be shown: its points are so many of all candidates' points.
 struct candidate_t
 {
   const tile_label_t *label = nullptr;
   const label_style_t *style = nullptr;
-  std::vector<pixel_t> points;
+  std::uint32_t first_point = 0;
+  std::uint32_t point_count = 0;
+  // What goes first, but for the end of long names: the start of the text as a number, which orders
+  // as the text does.
+  std::uint64_t start = 0;
 };
+
+std::uint64_t start_of(std::string_view text)
+{
+  std::uint64_t out = 0;
+  for (std::size_t i = 0; i < 8; ++i)
+    out = out << 8 | (i < text.size() ? std::uint8_t(text[i]) : 0);
+  return out;
+}
 
 struct pen_t
 {
@@ -104,12 +126,26 @@ struct placer_t
 {
   const view_t &view;
   text_engine_t &text;
+  std::span<const pixel_t> all_points;
   taken_t taken;
   placed_labels_t out;
   std::vector<plate_t> edges, plates, dots;
   // Where each street's name is already, so that it is not repeated at every corner.
-  std::unordered_map<std::string_view, std::vector<pixel_t>> written;
+  struct written_t
+  {
+    pixel_t at;
+    std::string_view text;
+  };
+  std::vector<written_t> written;
   std::vector<pen_t> pens;
+  std::vector<box_t> boxes;
+  std::vector<double> reached; // how far down its line each point is
+  std::vector<std::string_view> lines;
+
+  [[nodiscard]] std::span<const pixel_t> points_of(const candidate_t &candidate) const
+  {
+    return all_points.subspan(candidate.first_point, candidate.point_count);
+  }
 
   // How far below the middle of a line of text its baseline is, in ems: half a capital's height.
   static constexpr float baseline = 0.35f;
@@ -128,79 +164,95 @@ struct placer_t
     return {.line = {unit(x0), unit(y), unit(x1), unit(y)}, .width = width, .color = color};
   }
 
-  // A name in lines of about the same length.
-  std::vector<std::string> lines_of(const std::string &name, const label_style_t &style)
+  // Puts a name in `lines`, which are of about the same length.
+  void break_lines(std::string_view name, const label_style_t &style)
   {
-    const auto width = [&](const std::string &part) { return text.shape(part, style.bold, style.italic).width; };
+    lines.clear();
+    const auto width = [&](std::string_view part) { return text.shape(part, style.bold, style.italic).width; };
     const float all = width(name);
-    if (style.wrap <= 0 || all <= style.wrap || name.find(' ') == std::string::npos)
-      return {name};
+    if (style.wrap <= 0 || all <= style.wrap || name.find(' ') == std::string_view::npos)
+    {
+      lines.push_back(name);
+      return;
+    }
     const float wanted = all / std::ceil(all / style.wrap);
-    std::vector<std::string> lines;
-    std::string line;
+    std::size_t start = 0;
+    std::size_t end = 0; // of the line so far
     for (std::size_t from = 0; from < name.size();)
     {
       const auto space = std::min(name.find(' ', from), name.size());
-      const auto word = name.substr(from, space - from);
-      const auto longer = line.empty() ? word : line + ' ' + word;
       // The word goes where it leaves the line closest to what is wanted.
-      if (!line.empty() && width(longer) - wanted > wanted - width(line))
+      if (end > start && width(name.substr(start, space - start)) - wanted > wanted - width(name.substr(start, end - start)))
       {
-        lines.push_back(std::exchange(line, word));
+        lines.push_back(name.substr(start, end - start));
+        start = from;
       }
-      else
-      {
-        line = longer;
-      }
+      end = space;
       from = space + 1;
     }
-    lines.push_back(line);
-    return lines;
+    lines.push_back(name.substr(start, end - start));
   }
 
   void write(const shaped_text_t &shaped, const label_style_t &style, float size, const color_t &around)
   {
     const float scale = size / float(text_engine_t::em_texels);
+    const bool halo = around[3] > 0;
+    const auto halo_color = to_bytes(around);
+    const auto color = to_bytes(style.color);
     // The outlines of all of it first: one glyph's would cover part of the glyph before.
-    for (const bool halo : {true, false})
+    const std::size_t first = out.glyphs.size();
+    for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
     {
-      if (halo && around[3] <= 0)
+      const auto &from = shaped.glyphs[i];
+      const auto &where = text.glyph(from.font, from.glyph);
+      if (where.width == 0)
         continue;
-      for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
-      {
-        const auto &from = shaped.glyphs[i];
-        const auto &where = text.glyph(from.font, from.glyph);
-        if (where.width == 0)
-          continue;
-        out.glyphs.push_back({.pen = {pens[i].x, pens[i].y},
-                              .axis = {pens[i].cos * scale, pens[i].sin * scale},
-                              .box = {float(where.left), float(where.top), float(where.width), float(where.height)},
-                              .texels = {where.x, where.y, where.width, where.height},
-                              .color = to_bytes(halo ? around : style.color),
-                              .grow = halo ? float(1.4 * view.scale) : 0.0f});
-      }
+      out.glyphs.push_back({.pen = {pens[i].x, pens[i].y},
+                            .axis = {pens[i].cos * scale, pens[i].sin * scale},
+                            .box = {float(where.left), float(where.top), float(where.width), float(where.height)},
+                            .texels = {where.x, where.y, where.width, where.height},
+                            .color = halo ? halo_color : color,
+                            .grow = halo ? float(1.4 * view.scale) : 0.0f});
+    }
+    const std::size_t last = out.glyphs.size();
+    for (std::size_t i = first; halo && i < last; ++i)
+    {
+      auto glyph = out.glyphs[i];
+      glyph.color = color;
+      glyph.grow = 0;
+      out.glyphs.push_back(glyph);
     }
   }
 
   void at_point(const candidate_t &candidate, float size)
   {
     const auto &style = *candidate.style;
-    const auto &at = candidate.points.front();
-    const auto lines = lines_of(candidate.label->text, style);
-    const float spacing = spacing_of(style, candidate.label->text);
+    const auto &at = points_of(candidate).front();
+    const std::string_view name = candidate.label->text;
+    const float x = float(at.x);
     const float dot = style.dot.at(view.zoom) * float(view.scale);
+    const float pad = float(style.room * view.scale);
+    // A name over its dot, or in the middle of its place.
+    const auto bottom_of = [&](float tall) { return dot > 0 ? float(at.y) - dot * 0.5f + size * 0.1f : float(at.y) + tall * 0.5f; };
+    const auto box_of = [&](float wide, float tall)
+    {
+      const float bottom = bottom_of(tall);
+      return box_t{x - wide * 0.5f - pad, bottom - tall - pad, x + wide * 0.5f + pad, bottom + (dot > 0 ? dot : 0) + pad};
+    };
+    // Most are where another name is already, however short they are: no need to know how long.
+    if (!taken.free(box_of(0, 1.2f * size)))
+      return;
+    break_lines(name, style);
+    const float spacing = spacing_of(style, name);
     float widest = 0;
     for (const auto &line : lines)
     {
       const auto &shaped = text.shape(line, style.bold, style.italic);
       widest = std::max(widest, (shaped.width + spacing * (float(shaped.glyphs.size()) - 1)) * size);
     }
-    const float x = float(at.x);
     const float tall = (1.2f + leading * float(lines.size() - 1)) * size;
-    // A name over its dot, or in the middle of its place.
-    const float bottom = dot > 0 ? float(at.y) - dot * 0.5f + size * 0.1f : float(at.y) + tall * 0.5f;
-    const float pad = float(style.room * view.scale);
-    const box_t box{x - widest * 0.5f - pad, bottom - tall - pad, x + widest * 0.5f + pad, bottom + (dot > 0 ? dot : 0) + pad};
+    const float bottom = bottom_of(tall);
+    const auto box = box_of(widest, tall);
     if (widest <= 0 || box.right < 0 || box.bottom < 0 || box.left > float(view.size.width) || box.top > float(view.size.height) || !taken.free(box))
       return;
     taken.take(box);
@@ -236,10 +288,9 @@ struct placer_t
     const box_t box{x - half - pad, y - pad, x + half + pad, y + pad};
     if (at.x < 0 || at.y < 0 || at.x > view.size.width || at.y > view.size.height || !taken.free(box))
       return;
-    auto &others = written[candidate.label->text];
-    if (std::ranges::any_of(others, [&](const pixel_t &other) { return std::hypot(other.x - at.x, other.y - at.y) < 320 * view.scale; }))
+    if (is_near(candidate.label->text, at, 320 * view.scale))
       return;
-    others.push_back(at);
+    written.push_back({at, candidate.label->text});
     taken.take(box);
     edges.push_back(segment(x - half, x + half, y, height + float(2 * view.scale), style.plate_edge));
     plates.push_back(segment(x - half, x + half, y, height, style.plate));
@@ -249,17 +300,27 @@ struct placer_t
 
   void along_line(const candidate_t &candidate, float size)
   {
-    const auto &points = candidate.points;
-    double length = 0;
+    const auto points = points_of(candidate);
+    reached.assign(1, 0);
     for (std::size_t i = 0; i + 1 < points.size(); ++i)
-      length += std::hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
+    {
+      const double dx = points[i + 1].x - points[i].x;
+      const double dy = points[i + 1].y - points[i].y;
+      reached.push_back(reached.back() + std::sqrt(dx * dx + dy * dy));
+    }
+    const double length = reached.back();
+    if (length < size)
+      return;
     const auto &shaped = text.shape(candidate.label->text, candidate.style->bold, candidate.style->italic);
     if (candidate.style->plate[3] > 0)
     {
       // From the middle outwards, in case that is taken or out of sight.
       const int places = std::clamp(int(length / (160 * view.scale)), 1, 16);
-      for (int i = 0; i < places && length > size; ++i)
-        shield(candidate, shaped, size, place_at(points, length * (0.5 + (i % 2 ? 0.5 : -0.5) * ((i + 1) / 2 * 2) / (places + 1))));
+      for (int i = 0; i < places; ++i)
+      {
+        const auto at = find(points, length * (0.5 + (i % 2 ? 0.5 : -0.5) * ((i + 1) / 2 * 2) / (places + 1)));
+        shield(candidate, shaped, size, {at.x, at.y});
+      }
       return;
     }
     const float spacing = spacing_of(*candidate.style, candidate.label->text);
@@ -273,68 +334,64 @@ struct placer_t
       try_along(candidate, shaped, size, length * (i + 0.5) / times - width * 0.5, width, spacing);
   }
 
-  static pixel_t place_at(const std::vector<pixel_t> &points, double distance)
+  // Where `distance` down the line is, and which way the line goes there.
+  struct place_t
   {
-    for (std::size_t i = 0; i + 1 < points.size(); ++i)
-    {
-      const double dx = points[i + 1].x - points[i].x;
-      const double dy = points[i + 1].y - points[i].y;
-      const double length = std::hypot(dx, dy);
-      if (length > 0 && distance <= length)
-        return {points[i].x + dx * distance / length, points[i].y + dy * distance / length};
-      distance -= length;
-    }
-    return points.back();
+    double x, y, dx, dy;
+  };
+  [[nodiscard]] place_t find(std::span<const pixel_t> points, double distance) const
+  {
+    // The first piece of the line that reaches so far, or its last.
+    const auto end = std::ranges::lower_bound(reached.begin() + 1, reached.end() - 1, distance);
+    const auto i = std::size_t(end - reached.begin()) - 1;
+    const double length = reached[i + 1] - reached[i];
+    if (length <= 0)
+      return {points[i].x, points[i].y, 1, 0};
+    const double dx = (points[i + 1].x - points[i].x) / length;
+    const double dy = (points[i + 1].y - points[i].y) / length;
+    return {points[i].x + dx * (distance - reached[i]), points[i].y + dy * (distance - reached[i]), dx, dy};
+  }
+
+  // Whether the same text is written already less than `least` from there.
+  [[nodiscard]] bool is_near(std::string_view name, pixel_t at, double least) const
+  {
+    return std::ranges::any_of(written,
+                               [&](const written_t &other)
+                               {
+                                 const double dx = other.at.x - at.x;
+                                 const double dy = other.at.y - at.y;
+                                 return dx * dx + dy * dy < least * least && other.text == name;
+                               });
   }
 
   void try_along(const candidate_t &candidate, const shaped_text_t &shaped, float size, double start, double width, float spacing)
   {
-    const auto &points = candidate.points;
-    // Where `distance` down the line is, and which way the line goes there.
-    struct place_t
-    {
-      double x, y, dx, dy;
-    };
-    const auto find = [&](double distance) -> place_t
-    {
-      for (std::size_t i = 0;; ++i)
-      {
-        const double dx = points[i + 1].x - points[i].x;
-        const double dy = points[i + 1].y - points[i].y;
-        const double length = std::hypot(dx, dy);
-        if (length > 0 && (distance <= length || i + 2 == points.size()))
-          return {points[i].x + dx * distance / length, points[i].y + dy * distance / length, dx / length, dy / length};
-        if (i + 2 == points.size())
-          return {points[i].x, points[i].y, 1, 0};
-        distance -= length;
-      }
-    };
-    const auto middle = find(start + width * 0.5);
+    const auto points = points_of(candidate);
+    const auto middle = find(points, start + width * 0.5);
     if (middle.x < 0 || middle.y < 0 || middle.x > view.size.width || middle.y > view.size.height)
       return;
-    auto &others = written[candidate.label->text];
-    if (std::ranges::any_of(others, [&](const pixel_t &other) { return std::hypot(other.x - middle.x, other.y - middle.y) < 250 * view.scale; }))
+    if (is_near(candidate.label->text, {middle.x, middle.y}, 250 * view.scale))
       return;
     // Read from left to right, whichever way the street was drawn.
-    const auto first = find(start);
-    const auto last = find(start + width);
+    const auto first = find(points, start);
+    const auto last = find(points, start + width);
     const double turn = last.x < first.x ? -1 : 1;
 
     pens.clear();
-    std::vector<box_t> boxes;
-    std::optional<double> before;
+    boxes.clear();
+    std::optional<pixel_t> before;  // which way the last glyph went
+    constexpr double bent = 0.8776; // the cosine of half a radian
     for (std::size_t i = 0; i < shaped.glyphs.size(); ++i)
     {
       const auto &glyph = shaped.glyphs[i];
       const double centre = (glyph.x + spacing * double(i) + glyph.advance * 0.5) * size;
-      const auto place = find(turn > 0 ? start + centre : start + width - centre);
+      const auto place = find(points, turn > 0 ? start + centre : start + width - centre);
       const double dx = place.dx * turn;
       const double dy = place.dy * turn;
-      const double angle = std::atan2(dy, dx);
       // A name bent round a corner cannot be read.
-      if (before && std::abs(std::remainder(angle - *before, 2 * std::numbers::pi)) > 0.5)
+      if (before && dx * before->x + dy * before->y < bent)
         return;
-      before = angle;
+      before = pixel_t{dx, dy};
       const double back = glyph.advance * 0.5 * size;
       const double down = (baseline + glyph.y) * size;
       pens.push_back({float(place.x - dx * back - dy * down), float(place.y - dy * back + dx * down), float(dx), float(dy)});
@@ -345,7 +402,7 @@ struct placer_t
       return;
     for (const auto &box : boxes)
       taken.take(box);
-    others.push_back({middle.x, middle.y});
+    written.push_back({{middle.x, middle.y}, candidate.label->text});
     write(shaped, *candidate.style, size, candidate.style->halo);
     ++out.labels;
   }
@@ -355,6 +412,8 @@ struct placer_t
 placed_labels_t place_labels(const view_t &view, const style_t &style, std::span<const label_tile_t> tiles, text_engine_t &text)
 {
   std::vector<candidate_t> candidates;
+  std::vector<pixel_t> points;
+  const double margin = 200 * view.scale;
   for (const auto &tile : tiles)
   {
     const auto &[id, area, wrap] = tile.place;
@@ -364,7 +423,10 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
     const double left = (area.x - (id.x << levels)) * side;
     const double top = (area.y - (id.y << levels)) * side;
     const double size = std::exp2(-id.z) / tile_units;
-    const world_t corner{std::exp2(-id.z) * id.x + wrap, std::exp2(-id.z) * id.y};
+    // A tile's units to pixels: view_t::to_pixel, with what is the same for all of them done once.
+    const auto corner = view.to_pixel({std::exp2(-id.z) * id.x + wrap, std::exp2(-id.z) * id.y});
+    const double cos = std::cos(view.bearing) * size * view.world_pixels();
+    const double sin = std::sin(view.bearing) * size * view.world_pixels();
     for (const auto &label : tile.labels)
     {
       const auto &look = style.labels[label.style];
@@ -379,31 +441,53 @@ placed_labels_t place_labels(const view_t &view, const style_t &style, std::span
         if (p.x < left || p.y < top || p.x >= left + side || p.y >= top + side)
           continue;
       }
-      candidate_t candidate{&label, &look, {}};
-      candidate.points.reserve(label.points.size());
-      bool near = false;
-      const double margin = 200 * view.scale;
+      const auto first = std::uint32_t(points.size());
+      pixel_t low{1e300, 1e300};
+      pixel_t high{-1e300, -1e300};
       for (const auto &p : label.points)
       {
-        const auto pixel = view.to_pixel({corner.x + p.x * size, corner.y + p.y * size});
-        near = near || look.along || (pixel.x > -margin && pixel.y > -margin && pixel.x < view.size.width + margin && pixel.y < view.size.height + margin);
-        candidate.points.push_back(pixel);
+        const pixel_t pixel{corner.x + p.x * cos - p.y * sin, corner.y + p.x * sin + p.y * cos};
+        low = {std::min(low.x, pixel.x), std::min(low.y, pixel.y)};
+        high = {std::max(high.x, pixel.x), std::max(high.y, pixel.y)};
+        points.push_back(pixel);
       }
-      if (near)
-        candidates.push_back(std::move(candidate));
+      // A name at a point may reach in from outside; one along a line has its middle on the picture.
+      const double reach = look.along ? 0 : margin;
+      if (high.x < -reach || high.y < -reach || low.x > view.size.width + reach || low.y > view.size.height + reach)
+        points.resize(first);
+      else
+        candidates.push_back({&label, &look, first, std::uint32_t(label.points.size()), start_of(label.text)});
     }
   }
   // The same names win from one frame to the next: nothing here depends on the view.
   std::ranges::stable_sort(candidates,
                            [](const candidate_t &a, const candidate_t &b)
                            {
-                             return std::tuple(a.style->priority, -a.label->population, -a.label->area, std::string_view(a.label->text)) < std::tuple(b.style->priority, -b.label->population, -b.label->area, std::string_view(b.label->text));
+                             if (a.style->priority != b.style->priority)
+                               return a.style->priority < b.style->priority;
+                             if (a.label->population != b.label->population)
+                               return a.label->population > b.label->population;
+                             if (a.label->area != b.label->area)
+                               return a.label->area > b.label->area;
+                             return a.start != b.start ? a.start < b.start : a.label->text < b.label->text;
                            });
 
   for (;;)
   {
     const auto generation = text.generation();
-    placer_t placer{.view = view, .text = text, .taken = taken_t(view.size, float(64 * view.scale)), .out = {}, .edges = {}, .plates = {}, .dots = {}, .written = {}, .pens = {}};
+    placer_t placer{.view = view,
+                    .text = text,
+                    .all_points = points,
+                    .taken = taken_t(view.size, float(64 * view.scale)),
+                    .out = {},
+                    .edges = {},
+                    .plates = {},
+                    .dots = {},
+                    .written = {},
+                    .pens = {},
+                    .boxes = {},
+                    .reached = {},
+                    .lines = {}};
     for (const auto &candidate : candidates)
     {
       const float size = candidate.style->size.at(view.zoom) * float(view.scale);

@@ -20,6 +20,9 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
   `ghcr.io/jorgen/vio-ci`, install `vulkan-validationlayers` and set `VK_ICD_FILENAMES` to lavapipe's.
 - `TESSERA_GL_DEBUG=1` prints what the GL driver has to say. The Metal backend has never been compiled
   on a Mac: only against declarations written by hand.
+- `tessera_bench <folder of cached tiles>` measures building tiles, frames on the CPU and the GPU,
+  travelling and memory; name some of them after the folder to run only those. Two builds that make
+  the same of every tile print the same hash. Compare minimums, and alternate the two builds.
 - The tests use no network (`test/tile_writer.h` writes their tiles); the GPU tests pass with a
   message where there is no Vulkan device.
 

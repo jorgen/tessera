@@ -36,8 +36,7 @@ public:
     case 1:
       number = fixed(8);
       break;
-    case 2:
-    {
+    case 2: {
       const std::uint64_t size = varint();
       if (size > std::uint64_t(_end - _at))
         _bad = true;
@@ -58,6 +57,9 @@ public:
 
   std::uint64_t varint() noexcept
   {
+    // Nearly all of a tile is numbers below 128.
+    if (_at != _end && std::uint8_t(*_at) < 0x80)
+      return std::uint8_t(*_at++);
     std::uint64_t value = 0;
     for (int shift = 0; shift < 64; shift += 7)
     {
@@ -152,16 +154,17 @@ std::optional<value_t> read_value(std::span<const std::byte> bytes)
   return value;
 }
 
-bool read_feature(std::span<const std::byte> bytes, feature_t &feature)
+bool read_feature(std::span<const std::byte> bytes, feature_t &feature, std::vector<std::uint32_t> &all_tags)
 {
   reader_t in(bytes);
+  feature.first_tag = std::uint32_t(all_tags.size());
   while (in.next())
   {
     if (in.field == 2)
     {
       reader_t tags(in.bytes);
       while (!tags.done())
-        feature.tags.push_back(std::uint32_t(tags.varint()));
+        all_tags.push_back(std::uint32_t(tags.varint()));
       if (tags.bad())
         return false;
     }
@@ -174,6 +177,7 @@ bool read_feature(std::span<const std::byte> bytes, feature_t &feature)
       feature.geometry = in.bytes;
     }
   }
+  feature.tag_count = std::uint32_t(all_tags.size()) - feature.first_tag;
   return !in.bad();
 }
 
@@ -188,14 +192,13 @@ bool read_layer(std::span<const std::byte> bytes, layer_t &layer)
       layer.name = in.text();
       break;
     case 2:
-      if (!read_feature(in.bytes, layer.features.emplace_back()))
+      if (!read_feature(in.bytes, layer.features.emplace_back(), layer.tags))
         return false;
       break;
     case 3:
       layer.keys.push_back(in.text());
       break;
-    case 4:
-    {
+    case 4: {
       auto value = read_value(in.bytes);
       if (!value)
         return false;
@@ -215,10 +218,11 @@ bool read_layer(std::span<const std::byte> bytes, layer_t &layer)
 
 value_t layer_t::find(const feature_t &feature, std::string_view key) const noexcept
 {
-  for (std::size_t i = 0; i + 1 < feature.tags.size(); i += 2)
+  const auto mine = tags_of(feature);
+  for (std::size_t i = 0; i + 1 < mine.size(); i += 2)
   {
-    if (feature.tags[i] < keys.size() && feature.tags[i + 1] < values.size() && keys[feature.tags[i]] == key)
-      return values[feature.tags[i + 1]];
+    if (mine[i] < keys.size() && mine[i + 1] < values.size() && keys[mine[i]] == key)
+      return values[mine[i + 1]];
   }
   return {};
 }
@@ -239,9 +243,12 @@ std::expected<std::vector<layer_t>, std::string> read(std::span<const std::byte>
   return layers;
 }
 
-std::expected<std::vector<std::vector<point_t>>, std::string> read_geometry(const feature_t &feature)
+std::expected<void, std::string> read_geometry(const feature_t &feature, parts_t &parts)
 {
-  std::vector<std::vector<point_t>> parts;
+  parts.keep(0);
+  auto &points = parts.points;
+  std::size_t start = 0; // of the part at hand
+  bool open = false;
   reader_t in(feature.geometry);
   // Unsigned, so that what a broken tile adds up to wraps rather than overflows.
   std::uint32_t x = 0;
@@ -259,14 +266,19 @@ std::expected<std::vector<std::vector<point_t>>, std::string> read_geometry(cons
         x += std::uint32_t(zigzag(in.varint()));
         y += std::uint32_t(zigzag(in.varint()));
         if ((command & 7) == 1)
-          parts.emplace_back();
-        if (parts.empty())
+        {
+          if (open)
+            parts.ends.push_back(std::uint32_t(points.size()));
+          start = points.size();
+          open = true;
+        }
+        if (!open)
           return std::unexpected("a line that starts nowhere");
         // Far outside any tile, and near enough that an area still fits in 64 bits.
         constexpr std::int32_t most = 1 << 24;
         const point_t point{std::clamp(std::int32_t(x), -most, most), std::clamp(std::int32_t(y), -most, most)};
-        if (parts.back().empty() || parts.back().back() != point)
-          parts.back().push_back(point);
+        if (points.size() == start || points.back() != point)
+          points.push_back(point);
       }
       break;
     case 7:
@@ -277,7 +289,9 @@ std::expected<std::vector<std::vector<point_t>>, std::string> read_geometry(cons
   }
   if (in.bad())
     return std::unexpected("broken geometry");
-  return parts;
+  if (open)
+    parts.ends.push_back(std::uint32_t(points.size()));
+  return {};
 }
 
 std::int64_t signed_area(std::span<const point_t> ring) noexcept

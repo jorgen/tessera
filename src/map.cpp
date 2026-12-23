@@ -5,6 +5,7 @@
 #include <cmath>
 #include <coroutine>
 #include <deque>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -55,7 +56,7 @@ struct map_t::impl_t
     , source(source_)
     , config(std::move(config_))
     , style(std::make_shared<const style_t>(std::move(config.style)))
-    , pool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u))
+    , pool(std::clamp(std::thread::hardware_concurrency() / 2, 1u, std::uint32_t(std::max(1, config.loads_most))))
   {
   }
 
@@ -73,17 +74,27 @@ struct map_t::impl_t
   std::uint64_t tile_bytes = 0;
   std::uint64_t frame = 0;
 
+  // What the last picture shows and where it is, while nothing has come that would change it.
+  struct shown_t
+  {
+    gpu::target_t target;
+    view_t view;
+    frame_t frame;
+  };
+  std::optional<shown_t> shown;
+
   std::vector<placed_tile_t> wanted;
   std::deque<arrival_t> arrived; // built, and not yet sent to the GPU
   // From when a tile is asked for until it is in `tiles`, or may be asked for again.
   std::unordered_set<tile_id_t> busy;
   std::unordered_map<tile_id_t, int> failures;
   std::uint32_t failed = 0;
+  std::uint32_t made = 0;
   // Goes up with every style that needs other tiles: what was asked for before is dropped.
   std::uint32_t epoch = 0;
 
   int loading = 0; // counts against loads_most
-  int running = 0; // coroutines
+  int running = 0; // what close() waits for: coroutines, and calls the loop has yet to make
   bool closing = false;
   vio::cancellation_t cancel;
   std::coroutine_handle<> closer;
@@ -135,20 +146,21 @@ struct map_t::impl_t
 #endif
     }
     --loading;
+    // For another style too: its tiles could not be asked for while these were on their way.
+    load_more();
     if (mine == epoch && !closing)
     {
       if (mesh)
       {
         failures.erase(id);
+        ++made;
         arrived.push_back({id, std::move(mesh)});
-        load_more();
         if (changed)
           changed();
       }
       else
       {
         ++failed;
-        load_more();
         // Asked for again after a while, longer each time.
         const int times = std::min(failures[id]++, 6);
         (void)co_await vio::sleep(loop, std::chrono::seconds(1 << times), &cancel);
@@ -159,6 +171,12 @@ struct map_t::impl_t
         }
       }
     }
+    finish();
+  }
+
+  // One less of what close() waits for.
+  void finish()
+  {
     --running;
     if (running == 0 && closer)
       std::exchange(closer, {}).resume();
@@ -216,12 +234,15 @@ struct map_t::impl_t
     }
     if (!arrived.empty())
     {
-      // The rest next frame, which something has to ask for.
+      // The rest next frame, which something has to ask for. close() waits for this too: it is
+      // about the map, and the map may go before the loop comes to it.
+      ++running;
       loop.run_in_loop(
         [this]
         {
           if (changed)
             changed();
+          finish();
         });
     }
     return {};
@@ -280,10 +301,27 @@ struct map_t::impl_t
 
   std::expected<frame_t, std::string> render(gpu::target_t target, const view_t &view)
   {
+    if (shown && arrived.empty() && shown->target.id == target.id && shown->view == view)
+    {
+      shown->frame.times = {};
+      shown->frame.failed = failed;
+      return shown->frame;
+    }
+    shown.reset();
     ++frame;
+    frame_t out;
+    auto last = std::chrono::steady_clock::now();
+    const auto lap = [&](double &into)
+    {
+      const auto now = std::chrono::steady_clock::now();
+      into += std::chrono::duration<double>(now - last).count();
+      last = now;
+    };
     wanted = cover(view, source.zoom_most());
+    lap(out.times.tiles);
     if (auto sent = upload_arrived(); !sent)
       return std::unexpected(sent.error());
+    lap(out.times.upload);
     load_more();
 
     const auto places = stand_ins(tiles, wanted);
@@ -294,7 +332,7 @@ struct map_t::impl_t
     };
     std::vector<drawn_t> drawn;
     std::vector<label_tile_t> named;
-    frame_t out;
+    lap(out.times.tiles);
     out.wanted = wanted.size();
     for (const auto &[id, wrap] : wanted)
       out.missing += tiles.find(id) ? 0 : 1;
@@ -340,6 +378,7 @@ struct map_t::impl_t
       }
     }
 
+    lap(out.times.draws);
     const auto labels = place_labels(view, *style, named, *text);
     if (!labels.plates.empty())
     {
@@ -384,8 +423,10 @@ struct map_t::impl_t
       draw.constants.atlas[0] = float(text_engine_t::atlas_extent.width);
       draw.constants.atlas[1] = float(text_engine_t::atlas_extent.height);
     }
+    lap(out.times.labels);
     if (auto done = device.render(target, style->background, draws); !done)
       return std::unexpected(done.error());
+    lap(out.times.render);
     trim();
 
     out.tiles = places.size();
@@ -394,12 +435,15 @@ struct map_t::impl_t
     out.kept = tiles.size();
     out.gpu_bytes = tile_bytes;
     out.failed = failed;
+    out.built = made;
+    shown = {target, view, out};
     return out;
   }
 
   void forget_tiles()
   {
     ++epoch;
+    shown.reset();
     tiles.each([&](tile_id_t, tile_t &tile) { release(tile); });
     tiles = {};
     arrived.clear();
@@ -444,6 +488,7 @@ void map_t::on_change(std::function<void()> changed)
 void map_t::set_style(style_t style)
 {
   const bool keep = same_tiles(*_impl->style, style);
+  _impl->shown.reset();
   _impl->style = std::make_shared<const style_t>(std::move(style));
   if (!keep)
     _impl->forget_tiles();

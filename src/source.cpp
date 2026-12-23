@@ -2,11 +2,16 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #if !defined(__EMSCRIPTEN__)
 #include <vio/objstore/http_cache.h>
+#include <vio/operation/work.h>
+#include <vio/thread_pool.h>
 #endif
 #include <vio/operation/http_client.h>
 
@@ -119,7 +124,8 @@ public:
     using state_t = vio::objstore::http_cache_t::state_t;
     auto request = request_of(_config, id);
 
-    auto kept = _cache.lookup(request.url, "");
+    std::function look = [this, url = request.url] { return _cache.lookup(url, ""); };
+    auto kept = co_await on_disk(std::move(look));
     if (kept.state == state_t::fresh)
       co_return to_bytes(kept.response.body);
     if (kept.state == state_t::stale)
@@ -138,21 +144,35 @@ public:
       vio::http::response_t again;
       if (failed)
         again.headers.push_back({"Cache-Control", "max-age=60"});
-      if (auto body = _cache.note_not_modified(request.url, "", failed ? again : *response))
+      std::function note = [this, url = request.url, answer = failed ? again : *response] { return _cache.note_not_modified(url, "", answer); };
+      if (const auto body = co_await on_disk(std::move(note)))
         co_return to_bytes(body->body);
     }
     if (!response)
       co_return std::unexpected(response.error());
+    auto tile = tile_of(request, *response);
     if (response->status == 200)
-      _cache.store(request.url, "", *response, false);
-    co_return tile_of(request, *response);
+      _disk.enqueue_detached([this, url = request.url, response = std::move(*response)] { _cache.store(url, "", response, false); });
+    co_return tile;
   }
 
 private:
+  // The cache reads and writes whole files, 1 ms for a small tile and 6 for a large one, and a view may
+  // ask for six at once: that is a frame late if it is done on the loop.
+  template <typename T>
+  vio::task_t<T> on_disk(std::function<T()> work)
+  {
+    std::vector<std::function<std::expected<T, vio::error_t>()>> items;
+    items.emplace_back(std::move(work));
+    auto done = co_await vio::schedule_work<T>(_loop, _disk, std::move(items));
+    co_return std::move(*done.front());
+  }
+
   vio::event_loop_t &_loop;
   http_source_config_t _config;
   vio::objstore::http_cache_t _cache;
   vio::http::connection_pool_t _connections;
+  vio::thread_pool_t _disk{1}; // one, as the cache does one thing at a time; last, so that it ends first
 };
 #endif
 } // namespace

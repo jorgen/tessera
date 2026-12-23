@@ -38,13 +38,14 @@ TEST_CASE("mvt: layers, tags and geometry")
   CHECK(roads.find(road, "bridge") == mvt::value_t(true));
   CHECK(roads.find(road, "lanes") == mvt::value_t(4.0));
   CHECK(roads.find(road, "surface") == mvt::value_t());
-  const auto parts = mvt::read_geometry(road);
-  REQUIRE(parts);
-  CHECK(*parts == std::vector<std::vector<mvt::point_t>>{{{0, 0}, {100, -50}, {100, 200}}, {{5, 5}, {6, 6}}});
+  mvt::parts_t parts;
+  REQUIRE(mvt::read_geometry(road, parts));
+  CHECK(parts.points == std::vector<mvt::point_t>{{0, 0}, {100, -50}, {100, 200}, {5, 5}, {6, 6}});
+  CHECK(parts.ends == std::vector<std::uint32_t>{3, 5});
 
-  const auto ring = mvt::read_geometry(layers->back().features.front());
-  REQUIRE(ring);
-  CHECK(mvt::signed_area(ring->front()) == 200);
+  REQUIRE(mvt::read_geometry(layers->back().features.front(), parts));
+  REQUIRE(parts.size() == 1);
+  CHECK(mvt::signed_area(parts[0]) == 200);
 }
 
 TEST_CASE("mvt: a tile that is cut short or garbled is an error or a tile, never worse")
@@ -59,10 +60,11 @@ TEST_CASE("mvt: a tile that is cut short or garbled is an error or a tile, never
         for (const auto &feature : layer.features)
         {
           (void)layer.find(feature, "kind");
-          if (const auto parts = mvt::read_geometry(feature))
+          mvt::parts_t parts;
+          if (mvt::read_geometry(feature, parts))
           {
-            for (const auto &part : *parts)
-              (void)mvt::signed_area(part);
+            for (std::size_t i = 0; i < parts.size(); ++i)
+              (void)mvt::signed_area(parts[i]);
           }
         }
       }

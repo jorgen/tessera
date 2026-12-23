@@ -45,7 +45,17 @@ struct tile_mesh_t
   }
 };
 
+// Where the time went, in seconds.
+struct build_times_t
+{
+  double read = 0;        // the tile and its features' geometry
+  double cut = 0;         // polygons, at the tile's sides and in halves
+  double triangulate = 0; // and checking that it covered them
+  double lines = 0;
+  double labels = 0;
+};
+
 // Everything is cut at the tile's sides: tiles carry a little of their neighbours, which would be
 // drawn twice.
-[[nodiscard]] std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> bytes, const style_t &style);
+[[nodiscard]] std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> bytes, const style_t &style, build_times_t *times = nullptr);
 } // namespace tessera

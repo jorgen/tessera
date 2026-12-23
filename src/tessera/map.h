@@ -28,6 +28,16 @@ struct map_config_t
   std::uint64_t upload_bytes = 8u << 20;
 };
 
+// Where a frame's time on the CPU went, in seconds.
+struct frame_times_t
+{
+  double tiles = 0;  // which are wanted, and what stands in
+  double upload = 0; // tiles that arrived, to the GPU
+  double draws = 0;
+  double labels = 0;
+  double render = 0; // the device's
+};
+
 struct frame_t
 {
   std::size_t wanted = 0;  // tiles the view shows
@@ -38,6 +48,8 @@ struct frame_t
   std::size_t kept = 0; // tiles on the GPU
   std::uint64_t gpu_bytes = 0;
   std::uint32_t failed = 0; // loads so far that failed
+  std::uint32_t built = 0;  // tiles made so far
+  frame_times_t times;
 };
 
 // A map: it finds the tiles a view needs, loads them, and draws what it has. Used from the loop's
@@ -52,7 +64,8 @@ public:
   map_t &operator=(const map_t &) = delete;
 
   // Draw `view` into `target`, which is view.size large, with the tiles there are, and start
-  // loading those that are missing. on_change says when it is worth drawing again.
+  // loading those that are missing. on_change says when it is worth drawing again: until then, the
+  // same view into the same target as last time is left as it is, so nobody else draws into it.
   [[nodiscard]] std::expected<frame_t, std::string> render(gpu::target_t target, const view_t &view);
   // Called when a tile has arrived: the last picture is out of date.
   void on_change(std::function<void()> changed);

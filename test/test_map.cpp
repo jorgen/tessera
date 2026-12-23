@@ -131,12 +131,19 @@ TEST_CASE("map: tiles are loaded, drawn where they are, and named")
              CHECK(pixel(*picture, 255, 400) == water);
              CHECK(pixel(*picture, 256, 400) == land);
 
+             // Nothing has changed, so nothing is drawn; another look is.
+             const auto again = map.render(target, view);
+             REQUIRE(again);
+             CHECK(again->times.render == 0);
+             CHECK(again->draws == frame.draws);
+
              // The other look needs no tile again.
              const auto asked = source.asked;
              map.set_style(shortbread_dark());
              const auto dark = map.render(target, view);
              REQUIRE(dark);
              CHECK(dark->missing == 0);
+             CHECK(dark->times.render > 0);
              CHECK(source.asked == asked);
              const auto night = device.read(target);
              REQUIRE(night);
@@ -212,5 +219,38 @@ TEST_CASE("map: closing while everything is loading")
              REQUIRE(map.render(target, {.center = {0.53, 0.53}, .zoom = 4, .size = {512, 512}, .scale = 0.25}));
              CHECK(source.at_once == 6);
              co_return;
+           });
+}
+
+TEST_CASE("map: a style that needs other tiles gets them, however many were on their way")
+{
+  with_map({},
+           [](vio::event_loop_t &loop, gpu::device_t &, fake_source_t &source, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           {
+             source.slow = 20ms;
+             const view_t view{.center = {0.53, 0.53}, .zoom = 4, .size = {512, 512}, .scale = 0.25};
+             REQUIRE(map.render(target, view));
+             CHECK(source.at_once == 6);
+             auto other = shortbread_light();
+             other.language = "de";
+             map.set_style(std::move(other));
+             (void)co_await settle(loop, map, target, view);
+           });
+}
+
+// Only an address sanitizer sees this one fail.
+TEST_CASE("map: closing with more to send than one frame takes")
+{
+  map_config_t config;
+  config.upload_bytes = 1;
+  with_map(std::move(config),
+           [](vio::event_loop_t &loop, gpu::device_t &, fake_source_t &, map_t &map, gpu::target_t target) -> vio::task_t<void>
+           {
+             const view_t view{.center = {0.53, 0.53}, .zoom = 4, .size = {512, 512}, .scale = 0.25};
+             REQUIRE(map.render(target, view));
+             (void)co_await vio::sleep(loop, 200ms);
+             const auto drawn = map.render(target, view);
+             REQUIRE(drawn);
+             CHECK(drawn->missing > 0);
            });
 }

@@ -36,6 +36,7 @@ namespace
 #define TESSERA_INSTANCE_FUNCTIONS(X)                                                                                                                                                                                      \
   X(vkDestroyInstance)                                                                                                                                                                                                     \
   X(vkEnumeratePhysicalDevices)                                                                                                                                                                                            \
+  X(vkGetPhysicalDeviceFeatures)                                                                                                                                                                                           \
   X(vkGetPhysicalDeviceProperties)                                                                                                                                                                                         \
   X(vkGetPhysicalDeviceMemoryProperties)                                                                                                                                                                                   \
   X(vkGetPhysicalDeviceQueueFamilyProperties)                                                                                                                                                                              \
@@ -104,6 +105,13 @@ namespace
   X(vkCmdPushConstants)                                                                                                                                                                                                    \
   X(vkCmdSetViewport)                                                                                                                                                                                                      \
   X(vkCmdSetScissor)                                                                                                                                                                                                       \
+  X(vkCreateQueryPool)                                                                                                                                                                                                     \
+  X(vkDestroyQueryPool)                                                                                                                                                                                                    \
+  X(vkGetQueryPoolResults)                                                                                                                                                                                                 \
+  X(vkCmdResetQueryPool)                                                                                                                                                                                                   \
+  X(vkCmdWriteTimestamp)                                                                                                                                                                                                   \
+  X(vkCmdBeginQuery)                                                                                                                                                                                                       \
+  X(vkCmdEndQuery)                                                                                                                                                                                                         \
   X(vkCmdDraw)                                                                                                                                                                                                             \
   X(vkCmdDrawIndexed)
 
@@ -151,6 +159,7 @@ struct core_t
   VkQueue queue = VK_NULL_HANDLE;
   std::uint32_t family = 0;
   bool owned = false;
+  bool measures = false; // and the device was made with what that takes
   VkPhysicalDeviceMemoryProperties memory{};
   std::string name;
 
@@ -328,7 +337,17 @@ result_t<void> make_device(core_t &core, bool shows)
   queue.queueFamilyIndex = core.family;
   queue.queueCount = 1;
   queue.pQueuePriorities = &priority;
+  VkPhysicalDeviceFeatures features{};
+  if (core.measures)
+  {
+    VkPhysicalDeviceFeatures there{};
+    core.vkGetPhysicalDeviceFeatures(core.physical, &there);
+    if (!there.pipelineStatisticsQuery)
+      return std::unexpected("this Vulkan device cannot count what it draws");
+    features.pipelineStatisticsQuery = VK_TRUE;
+  }
   VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  info.pEnabledFeatures = &features;
   info.queueCreateInfoCount = 1;
   info.pQueueCreateInfos = &queue;
   info.enabledExtensionCount = std::uint32_t(extensions.size());
@@ -474,6 +493,7 @@ struct slot_t
   std::vector<glyph_texture_t> dead_textures;
   std::vector<std::shared_ptr<void>> held;
   std::vector<std::uint32_t> transients;
+  bool measured = false; // its queries were written
 };
 
 class vulkan_impl_t final : public vulkan_device_t
@@ -519,6 +539,11 @@ public:
       _vk.vkDestroySampler(_vk.device, _sampler, nullptr);
     if (_pass)
       _vk.vkDestroyRenderPass(_vk.device, _pass, nullptr);
+    for (const auto queries : {_times, _counts})
+    {
+      if (queries)
+        _vk.vkDestroyQueryPool(_vk.device, queries, nullptr);
+    }
   }
 
   result_t<void> open()
@@ -540,6 +565,8 @@ public:
         return failed("vkCreateFence", result);
     }
     if (auto made = make_pass(); !made)
+      return made;
+    if (auto made = _vk.measures ? make_queries() : result_t<void>(); !made)
       return made;
     return make_pipelines();
   }
@@ -758,6 +785,14 @@ public:
     pass.renderArea.extent = {std::uint32_t(extent.width), std::uint32_t(extent.height)};
     pass.clearValueCount = 1;
     pass.pClearValues = &clear;
+    const auto query = std::uint32_t(_current);
+    if (_vk.measures)
+    {
+      _vk.vkCmdResetQueryPool(slot.commands, _times, query * 2, 2);
+      _vk.vkCmdResetQueryPool(slot.commands, _counts, query, 1);
+      _vk.vkCmdWriteTimestamp(slot.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, _times, query * 2);
+      _vk.vkCmdBeginQuery(slot.commands, _counts, query, 0);
+    }
     _vk.vkCmdBeginRenderPass(slot.commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
     _vk.vkCmdSetViewport(slot.commands, 0, 1, &viewport);
@@ -817,6 +852,12 @@ public:
       _vk.vkCmdDraw(slot.commands, 6, draw.count, 0, 0);
     }
     _vk.vkCmdEndRenderPass(slot.commands);
+    if (_vk.measures)
+    {
+      _vk.vkCmdEndQuery(slot.commands, _counts, query);
+      _vk.vkCmdWriteTimestamp(slot.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, _times, query * 2 + 1);
+      slot.measured = true;
+    }
     canvas->drawn = true;
     // They were for this frame. What they are in lives until the GPU is through with the slot.
     for (const auto id : slot.transients)
@@ -863,6 +904,11 @@ public:
     return std::vector<std::uint8_t>(bytes, bytes + size);
   }
 
+  [[nodiscard]] vulkan_measure_t measured() const override
+  {
+    return _measured;
+  }
+
   [[nodiscard]] stats_t stats() const override
   {
     return {.buffer_bytes = _buffer_bytes, .buffers = std::uint32_t(_buffers.size()), .memory_blocks = std::uint32_t(_blocks.size())};
@@ -907,6 +953,8 @@ private:
         return failed("vkWaitForFences", result);
       _vk.vkResetFences(_vk.device, 1, &next.fence);
       next.submitted = false;
+      if (std::exchange(next.measured, false))
+        read_queries(std::uint32_t(_current));
     }
     empty(next);
     return {};
@@ -1076,6 +1124,33 @@ private:
   }
 
   // ---- what is made once
+
+  result_t<void> make_queries()
+  {
+    VkPhysicalDeviceProperties properties;
+    _vk.vkGetPhysicalDeviceProperties(_vk.physical, &properties);
+    _tick = double(properties.limits.timestampPeriod) * 1e-9;
+    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    info.queryCount = std::uint32_t(std::size(_slots)) * 2;
+    if (const auto result = _vk.vkCreateQueryPool(_vk.device, &info, nullptr, &_times); result != VK_SUCCESS)
+      return failed("vkCreateQueryPool", result);
+    info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+    info.queryCount = std::uint32_t(std::size(_slots));
+    info.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT | VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT | VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+    if (const auto result = _vk.vkCreateQueryPool(_vk.device, &info, nullptr, &_counts); result != VK_SUCCESS)
+      return failed("vkCreateQueryPool", result);
+    return {};
+  }
+
+  void read_queries(std::uint32_t slot)
+  {
+    std::uint64_t times[2]{};
+    std::uint64_t counts[3]{};
+    _vk.vkGetQueryPoolResults(_vk.device, _times, slot * 2, 2, sizeof(times), times, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    _vk.vkGetQueryPoolResults(_vk.device, _counts, slot, 1, sizeof(counts), counts, sizeof(counts), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    _measured = {.seconds = double(times[1] - times[0]) * _tick, .vertices = counts[0], .triangles = counts[1], .fragments = counts[2]};
+  }
 
   result_t<void> make_pass()
   {
@@ -1269,6 +1344,12 @@ private:
   VkDescriptorPool _descriptors = VK_NULL_HANDLE;
   VkPipelineLayout _layout = VK_NULL_HANDLE;
   VkPipeline _pipelines[3]{};
+
+  // Only with vulkan_config_t::measure: two timestamps and one set of counts for each slot.
+  VkQueryPool _times = VK_NULL_HANDLE;
+  VkQueryPool _counts = VK_NULL_HANDLE;
+  double _tick = 0;
+  vulkan_measure_t _measured;
 };
 
 result_t<std::unique_ptr<vulkan_device_t>> open_on(std::shared_ptr<core_t> core)
@@ -1285,6 +1366,7 @@ result_t<std::unique_ptr<vulkan_device_t>> create_vulkan_device(const vulkan_con
   auto core = std::make_shared<core_t>();
   if (auto made = make_instance(*core, config.instance_extensions); !made)
     return std::unexpected(made.error());
+  core->measures = config.measure;
   if (auto made = make_device(*core, !config.instance_extensions.empty()); !made)
     return std::unexpected(made.error());
   return open_on(std::move(core));

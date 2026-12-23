@@ -4,6 +4,7 @@
 #include <expected>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "tessera/gpu/gpu.h"
@@ -60,7 +61,7 @@ public:
   text_engine_t &operator=(const text_engine_t &) = delete;
 
   // Kept, so asking again for the same text is a lookup.
-  const shaped_text_t &shape(const std::string &text, bool bold, bool italic = false);
+  const shaped_text_t &shape(std::string_view text, bool bold, bool italic = false);
   const atlas_glyph_t &glyph(std::uint16_t font, std::uint32_t glyph);
 
   // How many times the atlas filled up and was emptied: places taken from it before are wrong then.

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
-#include <optional>
+#include <limits>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -45,33 +47,156 @@ namespace tessera
 namespace
 {
 using mvt::point_t;
-using ring_t = std::vector<point_t>;
 
-bool matches(const filter_t &filter, const mvt::layer_t &layer, const mvt::feature_t &feature)
+// Adds how long it lived to a number, where there is one.
+class timed_t
 {
-  if (!filter.kinds.empty())
+public:
+  explicit timed_t(double *seconds)
+    : _seconds(seconds)
   {
-    const auto kind = layer.find(feature, filter.key);
-    const auto *name = std::get_if<std::string_view>(&kind);
-    if (!name || std::ranges::find(filter.kinds, *name) == filter.kinds.end())
-      return false;
+    if (_seconds)
+      _start = std::chrono::steady_clock::now();
   }
-  for (const auto &[key, wanted] : filter.flags)
+  ~timed_t()
   {
-    const auto value = layer.find(feature, key);
-    const auto *flag = std::get_if<bool>(&value);
-    if ((flag && *flag) != wanted)
-      return false;
+    if (_seconds)
+      *_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - _start).count();
   }
-  if (filter.admin_level != 0)
+  timed_t(const timed_t &) = delete;
+  timed_t &operator=(const timed_t &) = delete;
+
+private:
+  double *_seconds;
+  std::chrono::steady_clock::time_point _start;
+};
+
+// A style's filters against a layer, with every string looked at once: a feature's tags are numbers,
+// and a road is held against some sixty filters.
+class matcher_t
+{
+public:
+  static constexpr std::uint32_t none = ~std::uint32_t(0);
+
+  explicit matcher_t(const mvt::layer_t &layer)
+    : _layer(layer)
+    , _value_of(layer.keys.size(), none)
+    , _kind_of(layer.values.size(), unknown)
   {
-    const auto value = layer.find(feature, "admin_level");
-    const auto *level = std::get_if<double>(&value);
-    if (!level || int(*level) != filter.admin_level)
-      return false;
+    for (std::size_t i = 0; i < layer.keys.size(); ++i)
+      _same_key.push_back(_keys.try_emplace(layer.keys[i], std::uint32_t(i)).first->second);
+    _level_key = key("admin_level");
   }
-  return true;
-}
+
+  // Filters are known by the order they were added in.
+  void add(const filter_t &filter)
+  {
+    auto &made = _filters.emplace_back();
+    made.any_kind = filter.kinds.empty();
+    made.kind_key = key(filter.key);
+    for (const auto &kind : filter.kinds)
+    {
+      const auto number = std::size_t(_kinds.try_emplace(kind, int(_kinds.size())).first->second);
+      if (made.kinds.size() <= number)
+        made.kinds.resize(number + 1);
+      made.kinds[number] = 1;
+    }
+    for (const auto &[name, wanted] : filter.flags)
+      made.flags.emplace_back(key(name), wanted);
+    made.admin_level = filter.admin_level;
+  }
+
+  // The feature that is asked about from here on.
+  void look_at(const mvt::feature_t &feature)
+  {
+    for (const auto key : _set)
+      _value_of[key] = none;
+    _set.clear();
+    const auto tags = _layer.tags_of(feature);
+    for (std::size_t i = 0; i + 1 < tags.size(); i += 2)
+    {
+      if (tags[i] >= _same_key.size() || tags[i + 1] >= _layer.values.size())
+        continue;
+      const auto key = _same_key[tags[i]];
+      if (_value_of[key] != none)
+        continue;
+      _value_of[key] = tags[i + 1];
+      _set.push_back(key);
+    }
+  }
+
+  [[nodiscard]] bool matches(std::size_t index)
+  {
+    const auto &filter = _filters[index];
+    if (!filter.any_kind)
+    {
+      const auto at = value(filter.kind_key);
+      const int kind = at == none ? no_kind : kind_of(at);
+      if (kind < 0 || std::size_t(kind) >= filter.kinds.size() || !filter.kinds[std::size_t(kind)])
+        return false;
+    }
+    for (const auto &[key, wanted] : filter.flags)
+    {
+      const auto at = value(key);
+      const auto *flag = at == none ? nullptr : std::get_if<bool>(&_layer.values[at]);
+      if ((flag && *flag) != wanted)
+        return false;
+    }
+    if (filter.admin_level != 0)
+    {
+      const auto at = value(_level_key);
+      const auto *level = at == none ? nullptr : std::get_if<double>(&_layer.values[at]);
+      if (!level || int(*level) != filter.admin_level)
+        return false;
+    }
+    return true;
+  }
+
+private:
+  static constexpr int unknown = -2;
+  static constexpr int no_kind = -1;
+
+  struct compiled_t
+  {
+    bool any_kind = false;
+    std::uint32_t kind_key = none; // the tag that says the kind
+    std::vector<char> kinds; // by the number of a kind, whether it is one of them
+    std::vector<std::pair<std::uint32_t, bool>> flags;
+    int admin_level = 0;
+  };
+
+  [[nodiscard]] std::uint32_t key(std::string_view name) const
+  {
+    const auto it = _keys.find(name);
+    return it == _keys.end() ? none : it->second;
+  }
+  [[nodiscard]] std::uint32_t value(std::uint32_t key) const
+  {
+    return key == none ? none : _value_of[key];
+  }
+  int kind_of(std::uint32_t value)
+  {
+    auto &kind = _kind_of[value];
+    if (kind == unknown)
+    {
+      const auto *name = std::get_if<std::string_view>(&_layer.values[value]);
+      const auto it = name ? _kinds.find(*name) : _kinds.end();
+      kind = it == _kinds.end() ? no_kind : it->second;
+    }
+    return kind;
+  }
+
+  const mvt::layer_t &_layer;
+  std::unordered_map<std::string_view, std::uint32_t> _keys;
+  std::vector<std::uint32_t> _same_key;             // a key may be written twice: the first of its name
+  std::unordered_map<std::string_view, int> _kinds; // the filters'
+  std::vector<compiled_t> _filters;
+  std::uint32_t _level_key = none;
+
+  std::vector<std::uint32_t> _value_of; // the feature's, by key
+  std::vector<std::uint32_t> _set;
+  std::vector<int> _kind_of; // by value, once it has been asked for
+};
 
 // ---- cutting at the tile's sides. A side is an axis, where it is, and which way is in.
 struct side_t
@@ -97,38 +222,81 @@ struct side_t
 
 const std::array<side_t, 4> sides = {{{&point_t::x, 0, 1}, {&point_t::x, tile_units, -1}, {&point_t::y, 0, 1}, {&point_t::y, tile_units, -1}}};
 
-ring_t cut_at(ring_t ring, const side_t &side)
+bool in_tile(const point_t &p) noexcept
 {
-  if (std::ranges::all_of(ring, [&](const point_t &p) { return side.holds(p); }))
-    return ring;
-  ring_t out;
+  return p.x >= 0 && p.y >= 0 && p.x <= tile_units && p.y <= tile_units;
+}
+
+// Room for so many more, without giving up that a vector grows by doubling.
+template <typename T>
+void make_room(std::vector<T> &values, std::size_t more)
+{
+  if (values.capacity() - values.size() < more)
+    values.reserve(std::max(values.size() + more, values.capacity() * 2));
+}
+
+enum class cut_t : std::uint8_t
+{
+  all,
+  some,
+  none,
+};
+
+// What of `count` points at `start` of `from` is inside a side goes to the end of `out`, which may be
+// the same list. Says how much that is.
+cut_t cut_at(const std::vector<point_t> &from, std::size_t start, std::size_t count, const side_t &side, std::vector<point_t> &out)
+{
+  make_room(out, count * 2); // so that nothing moves below
+  const auto ring = std::span(from).subspan(start, count);
+  std::int32_t least = std::numeric_limits<std::int32_t>::max();
+  std::int32_t most = std::numeric_limits<std::int32_t>::min();
+  for (const auto &p : ring)
+  {
+    least = std::min(least, p.*side.axis);
+    most = std::max(most, p.*side.axis);
+  }
+  if (side.in > 0 ? most < side.at : least > side.at)
+    return cut_t::none;
+  if (side.in > 0 ? least >= side.at : most <= side.at)
+  {
+    out.insert(out.end(), count, {});
+    std::ranges::copy(ring, out.end() - std::ptrdiff_t(count));
+    return cut_t::all;
+  }
+  const std::size_t first = out.size();
   const auto add = [&](const point_t &p)
   {
-    if (out.empty() || out.back() != p)
+    if (out.size() == first || out.back() != p)
       out.push_back(p);
   };
-  for (std::size_t i = 0; i < ring.size(); ++i)
+  bool a_in = side.holds(ring[0]);
+  for (std::size_t i = 0; i < count; ++i)
   {
     const auto &a = ring[i];
-    const auto &b = ring[i + 1 == ring.size() ? 0 : i + 1];
-    if (side.holds(a))
+    const auto &b = ring[i + 1 == count ? 0 : i + 1];
+    const bool b_in = side.holds(b);
+    if (a_in)
       add(a);
-    if (side.holds(a) != side.holds(b))
+    if (a_in != b_in)
       add(side.cross(a, b));
+    a_in = b_in;
   }
-  return out;
+  return cut_t::some;
 }
 
-ring_t cut_ring(ring_t ring)
+// The pieces of a line that are in the tile.
+void cut_line(std::span<const point_t> line, mvt::parts_t &pieces)
 {
-  for (const auto &side : sides)
-    ring = cut_at(std::move(ring), side);
-  return ring;
-}
-
-std::vector<ring_t> cut_line(const ring_t &line)
-{
-  std::vector<ring_t> parts;
+  pieces.keep(0);
+  auto &points = pieces.points;
+  std::size_t start = 0;
+  const auto finish = [&]
+  {
+    if (points.size() - start >= 2)
+      pieces.ends.push_back(std::uint32_t(points.size()));
+    points.resize(pieces.start(pieces.size()));
+    start = points.size();
+  };
   bool open = false;
   for (std::size_t i = 0; i + 1 < line.size(); ++i)
   {
@@ -136,27 +304,30 @@ std::vector<ring_t> cut_line(const ring_t &line)
     point_t b = line[i + 1];
     bool gone = false;
     bool ends = false;
-    for (const auto &side : sides)
+    if (!in_tile(a) || !in_tile(b))
     {
-      const bool a_in = side.holds(a);
-      const bool b_in = side.holds(b);
-      if (!a_in && !b_in)
+      for (const auto &side : sides)
       {
-        gone = true;
-        break;
-      }
-      if (a_in == b_in)
-        continue;
-      const point_t cut = side.cross(a, b);
-      if (a_in)
-      {
-        b = cut;
-        ends = true;
-      }
-      else
-      {
-        a = cut;
-        open = false;
+        const bool a_in = side.holds(a);
+        const bool b_in = side.holds(b);
+        if (!a_in && !b_in)
+        {
+          gone = true;
+          break;
+        }
+        if (a_in == b_in)
+          continue;
+        const point_t cut = side.cross(a, b);
+        if (a_in)
+        {
+          b = cut;
+          ends = true;
+        }
+        else
+        {
+          a = cut;
+          open = false;
+        }
       }
     }
     if (gone)
@@ -165,13 +336,15 @@ std::vector<ring_t> cut_line(const ring_t &line)
       continue;
     }
     if (!open)
-      parts.push_back({a});
-    if (parts.back().back() != b)
-      parts.back().push_back(b);
+    {
+      finish();
+      points.push_back(a);
+    }
+    if (points.back() != b)
+      points.push_back(b);
     open = !ends;
   }
-  std::erase_if(parts, [](const ring_t &part) { return part.size() < 2; });
-  return parts;
+  finish();
 }
 
 struct builder_t
@@ -180,18 +353,25 @@ struct builder_t
   std::vector<std::vector<std::uint32_t>> fills;
   std::vector<std::vector<gpu::line_segment_t>> lines;
   mapbox::detail::Earcut<std::uint32_t> earcut;
+  double *triangulating = nullptr;
 
-  // Whether the triangles have the area of the rings, but for a thousandth of the box they are in.
-  [[nodiscard]] bool covered(const std::vector<ring_t> &rings, double box) const
+  // The polygon at hand, an outer ring and its holes, and above it on the same stack the half of it
+  // that is being looked at, and the half of that.
+  mvt::parts_t rings;
+  std::vector<std::span<const point_t>> views; // as earcut reads them
+  std::vector<point_t> cut[2];
+
+  // Whether the triangles have the area of the rings from `first` on, but for a thousandth of the
+  // box they are in.
+  [[nodiscard]] bool covered(std::size_t first, double box) const
   {
     double wanted = 0;
-    std::vector<point_t> points;
-    for (const auto &ring : rings)
+    for (std::size_t i = first; i < rings.size(); ++i)
     {
-      const double area = std::abs(double(mvt::signed_area(ring)));
-      wanted += &ring == &rings.front() ? area : -area;
-      points.insert(points.end(), ring.begin(), ring.end());
+      const double area = std::abs(double(mvt::signed_area(rings[i])));
+      wanted += i == first ? area : -area;
     }
+    const auto *points = rings.points.data() + rings.start(first);
     double got = 0;
     for (std::size_t i = 0; i + 2 < earcut.indices.size(); i += 3)
     {
@@ -204,37 +384,45 @@ struct builder_t
     return std::abs(got - wanted) <= box * 0.002;
   }
 
-  // The time earcut takes grows with the square of the points or worse, and one wood with its
-  // clearings can be 170 000 points in 28 000 rings: minutes. So a large polygon is halved until its
-  // parts are small. It can also fail on a ring that touches itself, as one does along a cut, and
-  // leave most of it out without saying so. So what the triangles cover is compared with what the
-  // rings do, and a part that is wrong is halved too, somewhere else than before. `low` and `high`
-  // are the box that this part of it is in.
-  void add_polygon(std::size_t shape, const std::vector<ring_t> &rings, point_t low = {0, 0}, point_t high = {tile_units, tile_units})
+  bool triangulate(std::size_t first, double box)
   {
-    constexpr std::size_t most_points = 500;
+    const timed_t timed(triangulating);
+    views.clear();
+    for (std::size_t i = first; i < rings.size(); ++i)
+      views.push_back(rings[i]);
+    earcut(views);
+    return covered(first, box);
+  }
+
+  // The rings from `first` on. The time earcut takes grows with the square of the points or worse,
+  // and one wood with its clearings can be 170 000 points in 28 000 rings: minutes. So a large
+  // polygon is halved until its parts are small. It can also fail on a ring that touches itself, as
+  // one does along a cut, and leave most of it out without saying so. So what the triangles cover is
+  // compared with what the rings do, and a part that is wrong is halved too, somewhere else than
+  // before. `low` and `high` are the box that this part of it is in.
+  void add_polygon(std::size_t shape, std::size_t first, point_t low = {0, 0}, point_t high = {tile_units, tile_units})
+  {
+    constexpr std::size_t most_points = 200;
     constexpr std::int32_t least_side = 32;
-    std::size_t points = 0;
-    for (const auto &ring : rings)
-      points += ring.size();
-    const bool few = points <= most_points;
-    if (few)
-      earcut(rings);
+    const std::size_t start = rings.start(first);
+    const std::size_t last = rings.size();
+    const bool few = rings.points.size() - start <= most_points;
     const bool wide = high.x - low.x >= high.y - low.y;
     const auto axis = wide ? &point_t::x : &point_t::y;
     const bool divides = high.*axis - low.*axis > least_side;
-    if (divides && (!few || !covered(rings, double(high.x - low.x) * (high.y - low.y))))
+    // What cannot be halved again is left as it came out.
+    const bool good = (few || !divides) && triangulate(first, double(high.x - low.x) * (high.y - low.y));
+    if (divides && !good)
     {
       const std::int32_t middle = (low.*axis + high.*axis) / 2;
       for (const int in : {-1, 1})
       {
-        std::vector<ring_t> half;
-        for (const auto &ring : rings)
+        for (std::size_t i = first; i < last; ++i)
         {
-          auto cut = cut_at(ring, {axis, middle, in});
-          if (cut.size() >= 3 && mvt::signed_area(cut) != 0)
-            half.push_back(std::move(cut));
-          else if (&ring == &rings.front())
+          const auto left = cut_at(rings.points, rings.start(i), rings.ends[i] - rings.start(i), {axis, middle, in}, rings.points);
+          if (left == cut_t::all)
+            rings.ends.push_back(std::uint32_t(rings.points.size()));
+          else if ((left == cut_t::none || !finish_ring()) && i == first)
             break; // nothing of the outer ring, so nothing of its holes
         }
         auto from = low;
@@ -244,26 +432,98 @@ struct builder_t
           from.*axis = middle;
         else
           to.*axis = middle;
-        if (!half.empty())
-          add_polygon(shape, half, from, to);
+        if (rings.size() > last)
+          add_polygon(shape, last, from, to);
+        rings.keep(last);
       }
       return;
     }
-    if (!few)
-      earcut(rings);
     const auto base = std::uint32_t(mesh.vertices.size());
-    for (const auto &ring : rings)
+    const auto made = std::span<const point_t>(rings.points).subspan(start);
+    make_room(mesh.vertices, made.size());
+    for (const auto &p : made)
+      mesh.vertices.push_back({std::int16_t(p.x), std::int16_t(p.y)});
+    auto &fill = fills[shape];
+    const std::size_t before = fill.size();
+    make_room(fill, earcut.indices.size());
+    fill.resize(before + earcut.indices.size());
+    std::ranges::transform(earcut.indices, fill.begin() + std::ptrdiff_t(before), [base](std::uint32_t index) { return base + index; });
+  }
+
+  // The points above the last ring are one too, or are dropped when they enclose nothing.
+  bool finish_ring()
+  {
+    const std::size_t start = rings.start(rings.size());
+    const auto ring = std::span<const point_t>(rings.points).subspan(start);
+    if (ring.size() >= 3 && mvt::signed_area(ring) != 0)
     {
-      for (const auto &p : ring)
-        mesh.vertices.push_back({std::int16_t(p.x), std::int16_t(p.y)});
+      rings.ends.push_back(std::uint32_t(rings.points.size()));
+      return true;
     }
-    for (const auto index : earcut.indices)
-      fills[shape].push_back(base + index);
+    rings.points.resize(start);
+    return false;
+  }
+
+  // What of a ring is in the tile, as another ring of the polygon at hand.
+  bool add_ring(std::span<const point_t> ring)
+  {
+    if (std::ranges::all_of(ring, in_tile))
+    {
+      rings.points.insert(rings.points.end(), ring.begin(), ring.end());
+    }
+    else
+    {
+      cut[0].assign(ring.begin(), ring.end());
+      for (const auto &side : sides)
+      {
+        cut[1].clear();
+        if (!cut[0].empty())
+          cut_at(cut[0], 0, cut[0].size(), side, cut[1]);
+        std::swap(cut[0], cut[1]);
+      }
+      rings.points.insert(rings.points.end(), cut[0].begin(), cut[0].end());
+    }
+    return finish_ring();
+  }
+
+  // Polygons out of rings: an outer ring starts one, and the rings that go round the other way are
+  // its holes. One with less than `least_area` is left out.
+  void add_polygons(std::size_t shape, const mvt::parts_t &parts, float least_area)
+  {
+    rings.keep(0);
+    bool outer_up = true;
+    bool dropped = false;
+    for (std::size_t i = 0; i < parts.size(); ++i)
+    {
+      const auto ring = parts[i];
+      const auto area = mvt::signed_area(ring);
+      if (area == 0)
+        continue;
+      // Some writers turn everything round; what the first ring does is what outer rings do.
+      if (rings.size() == 0 && !dropped)
+        outer_up = area > 0;
+      if ((area > 0) == outer_up)
+      {
+        if (rings.size() > 0)
+          add_polygon(shape, 0);
+        rings.keep(0);
+        dropped = false;
+      }
+      else if (dropped)
+      {
+        continue;
+      }
+      // An outer ring that is too small or all outside takes its holes with it.
+      if (std::abs(double(area)) < 2.0 * least_area || !add_ring(ring))
+        dropped = dropped || rings.size() == 0;
+    }
+    if (rings.size() > 0)
+      add_polygon(shape, 0);
   }
 
   // Of a polygon that was cut to its tile already, as the sea is, what goes along the tile's side is
   // no outline but the cut.
-  void add_line(std::size_t shape, const ring_t &line, bool outline)
+  void add_line(std::size_t shape, std::span<const point_t> line, bool outline)
   {
     double along = 0;
     for (std::size_t i = 0; i + 1 < line.size(); ++i)
@@ -277,51 +537,6 @@ struct builder_t
     }
   }
 };
-
-// Polygons out of rings: an outer ring starts one, and the rings that go round the other way are its
-// holes. One with less than `least_area` is left out.
-template <typename Function>
-void each_polygon(const std::vector<ring_t> &rings, float least_area, Function &&function)
-{
-  std::vector<ring_t> polygon;
-  bool outer_up = true;
-  bool dropped = false;
-  for (const auto &ring : rings)
-  {
-    const auto area = mvt::signed_area(ring);
-    if (area == 0)
-      continue;
-    // Some writers turn everything round; what the first ring does is what outer rings do.
-    if (polygon.empty() && !dropped)
-      outer_up = area > 0;
-    if ((area > 0) == outer_up)
-    {
-      if (!polygon.empty())
-        function(polygon);
-      polygon.clear();
-      dropped = false;
-    }
-    else if (dropped)
-    {
-      continue;
-    }
-    if (std::abs(double(area)) < 2.0 * least_area)
-    {
-      dropped = dropped || polygon.empty();
-      continue;
-    }
-    auto cut = cut_ring(ring);
-    if (cut.size() < 3 || mvt::signed_area(cut) == 0)
-    {
-      // An outer ring that is all outside takes its holes with it.
-      dropped = dropped || polygon.empty();
-      continue;
-    }
-    polygon.push_back(std::move(cut));
-  }
-  if (!polygon.empty())
-    function(polygon);
-}
 
 // `text` in capitals, in the alphabets that have them and in no other: the C library's towupper
 // goes by a locale that a program may not have set.
@@ -439,91 +654,114 @@ void join_lines(std::vector<tile_label_t> &labels)
 }
 } // namespace
 
-std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> bytes, const style_t &style)
+std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> bytes, const style_t &style, build_times_t *times)
 {
-  auto layers = mvt::read(bytes);
+  const auto into = [&](double build_times_t::*stage) { return times ? &(times->*stage) : nullptr; };
+  auto layers = [&]
+  {
+    const timed_t timed(into(&build_times_t::read));
+    return mvt::read(bytes);
+  }();
   if (!layers)
     return std::unexpected(layers.error());
   builder_t out;
+  const double triangulated = times ? times->triangulate : 0;
+  out.triangulating = into(&build_times_t::triangulate);
   out.fills.resize(style.shapes.size());
   out.lines.resize(style.shapes.size());
 
   std::vector<std::size_t> shapes;
   std::vector<std::size_t> labels;
+  mvt::parts_t parts;
+  mvt::parts_t pieces;
+  std::vector<point_t> outline;
   for (const auto &layer : *layers)
   {
     shapes.clear();
     labels.clear();
+    matcher_t matcher(layer);
     for (std::size_t i = 0; i < style.shapes.size(); ++i)
     {
-      if (style.shapes[i].filter.layer == layer.name)
-        shapes.push_back(i);
+      if (style.shapes[i].filter.layer != layer.name)
+        continue;
+      shapes.push_back(i);
+      matcher.add(style.shapes[i].filter);
     }
     for (std::size_t i = 0; i < style.labels.size(); ++i)
     {
-      if (style.labels[i].filter.layer == layer.name)
-        labels.push_back(i);
+      if (style.labels[i].filter.layer != layer.name)
+        continue;
+      labels.push_back(i);
+      matcher.add(style.labels[i].filter);
     }
     if (shapes.empty() && labels.empty())
       continue;
 
     for (const auto &feature : layer.features)
     {
-      std::optional<std::vector<ring_t>> parts;
+      bool have = false;
       const auto read = [&]() -> std::expected<void, std::string>
       {
-        if (parts)
+        if (std::exchange(have, true))
           return {};
-        auto geometry = mvt::read_geometry(feature);
-        if (!geometry)
-          return std::unexpected(geometry.error());
-        for (auto &part : *geometry)
+        const timed_t timed(into(&build_times_t::read));
+        if (auto ok = mvt::read_geometry(feature, parts); !ok)
+          return ok;
+        for (auto &p : parts.points)
         {
-          for (auto &p : part)
-          {
-            p.x = std::int32_t(std::int64_t(p.x) * tile_units / layer.extent);
-            p.y = std::int32_t(std::int64_t(p.y) * tile_units / layer.extent);
-          }
+          p.x = std::int32_t(std::int64_t(p.x) * tile_units / layer.extent);
+          p.y = std::int32_t(std::int64_t(p.y) * tile_units / layer.extent);
         }
-        parts = std::move(*geometry);
         return {};
       };
 
-      for (const auto i : shapes)
+      matcher.look_at(feature);
+      for (std::size_t n = 0; n < shapes.size(); ++n)
       {
-        const auto &shape = style.shapes[i];
-        if (feature.type == mvt::geometry_t::points || (shape.kind == shape_kind_t::fill && feature.type != mvt::geometry_t::polygons) || !matches(shape.filter, layer, feature))
+        const auto i = shapes[n];
+        const auto kind = style.shapes[i].kind;
+        if (feature.type == mvt::geometry_t::points || (kind == shape_kind_t::fill && feature.type != mvt::geometry_t::polygons) || !matcher.matches(n))
           continue;
         if (auto ok = read(); !ok)
           return std::unexpected(ok.error());
-        if (shape.kind == shape_kind_t::fill)
+        if (kind == shape_kind_t::fill)
         {
-          each_polygon(*parts, shape.least_area, [&](const std::vector<ring_t> &polygon) { out.add_polygon(i, polygon); });
+          const timed_t timed(into(&build_times_t::cut)); // and triangulating, which is taken off at the end
+          out.add_polygons(i, parts, style.shapes[i].least_area);
           continue;
         }
-        for (const auto &part : *parts)
+        const timed_t timed(into(&build_times_t::lines));
+        for (std::size_t part = 0; part < parts.size(); ++part)
         {
-          auto line = part;
-          const bool outline = feature.type == mvt::geometry_t::polygons && !line.empty();
-          if (outline && shape.least_area > 0 && std::abs(double(mvt::signed_area(line))) < 2.0 * shape.least_area)
+          auto line = parts[part];
+          const bool closed = feature.type == mvt::geometry_t::polygons && !line.empty();
+          const float least = style.shapes[i].least_area;
+          if (closed && least > 0 && std::abs(double(mvt::signed_area(line))) < 2.0 * least)
             continue;
-          if (outline)
-            line.push_back(line.front());
-          for (const auto &piece : cut_line(line))
-            out.add_line(i, piece, outline);
+          if (closed)
+          {
+            outline.assign(line.begin(), line.end());
+            outline.push_back(line.front());
+            line = outline;
+          }
+          cut_line(line, pieces);
+          for (std::size_t piece = 0; piece < pieces.size(); ++piece)
+            out.add_line(i, pieces[piece], closed);
         }
       }
 
-      for (const auto i : labels)
+      for (std::size_t n = 0; n < labels.size(); ++n)
       {
+        const auto i = labels[n];
         const auto &label = style.labels[i];
-        if (label.along != (feature.type == mvt::geometry_t::lines) || !matches(label.filter, layer, feature))
+        if (label.along != (feature.type == mvt::geometry_t::lines) || !matcher.matches(shapes.size() + n))
           continue;
         const auto text = name_of(layer, feature, label, style.language);
         if (text.empty())
           continue;
         if (auto ok = read(); !ok)
           return std::unexpected(ok.error());
+        const timed_t timed(into(&build_times_t::labels));
         const auto number = [&](std::string_view key)
         {
           const auto value = layer.find(feature, key);
@@ -532,30 +770,36 @@ std::expected<tile_mesh_t, std::string> build_tile(std::span<const std::byte> by
         };
         const double population = number("population");
         const double area = number("way_area");
-        const auto add = [&](const ring_t &points)
+        const auto add = [&](std::span<const point_t> points)
         {
-          tile_label_t made{.style = std::uint16_t(i), .text = text, .points = {}, .population = population, .area = area};
+          auto &made = out.mesh.labels.emplace_back(tile_label_t{.style = std::uint16_t(i), .text = text, .points = {}, .population = population, .area = area});
+          made.points.reserve(points.size());
           for (const auto &p : points)
             made.points.push_back({std::int16_t(p.x), std::int16_t(p.y)});
-          out.mesh.labels.push_back(std::move(made));
         };
-        for (const auto &part : *parts)
+        for (std::size_t part = 0; part < parts.size(); ++part)
         {
           if (label.along)
           {
-            for (const auto &piece : cut_line(part))
-              add(piece);
+            cut_line(parts[part], pieces);
+            for (std::size_t piece = 0; piece < pieces.size(); ++piece)
+              add(pieces[piece]);
           }
           // A point on a side is one tile's, not two.
-          else if (part.front().x >= 0 && part.front().y >= 0 && part.front().x < tile_units && part.front().y < tile_units)
+          else if (const auto &p = parts[part].front(); p.x >= 0 && p.y >= 0 && p.x < tile_units && p.y < tile_units)
           {
-            add({part.front()});
+            add(parts[part].first(1));
           }
         }
       }
     }
   }
-  join_lines(out.mesh.labels);
+  {
+    const timed_t timed(into(&build_times_t::labels));
+    join_lines(out.mesh.labels);
+  }
+  if (times)
+    times->cut -= times->triangulate - triangulated;
 
   for (std::size_t i = 0; i < style.shapes.size(); ++i)
   {

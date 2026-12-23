@@ -55,7 +55,7 @@ cache.
 | `tessera/source.h` | Tiles over HTTPS on [vio](https://github.com/jorgen/vio), with a cache on disk. |
 | `tessera/mvt.h`, `geometry.h` | A vector tile, read, and made into triangles and line segments on a worker thread; in a browser, in one of two Web Workers. |
 | `tessera/style.h` | What is drawn and how, as data. Two looks for the Shortbread schema, each light and dark: `fjord`, the default, and the plainer `shortbread`. |
-| `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType, and which of them there is room for. |
+| `tessera/text.h`, `labels.h` | Names: HarfBuzz, distance fields from FreeType's outlines, and which of them there is room for. |
 | `tessera/map.h` | All of it together: `map->render(target, view)`. |
 
 The library needs vio and no window. [vui](https://github.com/jorgen/vui) is only used by the

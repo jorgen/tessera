@@ -5,15 +5,17 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
-#include FT_MODULE_H
 #include FT_OUTLINE_H
 #include <hb.h>
+
+#include "distance_field.h"
 
 namespace tessera
 {
@@ -35,16 +37,20 @@ font_paths_t font_paths()
   const std::string fonts = std::string(windir ? windir : "C:\\Windows") + "\\Fonts\\";
   out.regular = {fonts + "segoeui.ttf", fonts + "arial.ttf"};
   out.bold = {fonts + "seguisb.ttf", fonts + "segoeuib.ttf", fonts + "arialbd.ttf"};
-  for (const char *name : {"seguisym.ttf", "msyh.ttc", "YuGothR.ttc", "msgothic.ttc", "malgun.ttf", "simsun.ttc", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "gadugi.ttf", "mmrtext.ttf", "mvboli.ttf", "monbaiti.ttf", "himalaya.ttf", "arial.ttf"})
+  for (const char *name :
+       {"seguisym.ttf", "msyh.ttc", "YuGothR.ttc", "msgothic.ttc", "malgun.ttf", "simsun.ttc", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "ebrima.ttf", "gadugi.ttf", "mmrtext.ttf", "mvboli.ttf", "monbaiti.ttf", "himalaya.ttf", "arial.ttf"})
     out.fallback.push_back(fonts + name);
 #elif defined(__APPLE__)
   out.regular = {"/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Geneva.ttf"};
   out.bold = {"/System/Library/Fonts/Supplemental/Arial Bold.ttf"};
-  out.fallback = {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                  "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Geneva.ttf"};
+  out.fallback = {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/Library/Fonts/Arial Unicode.ttf",           "/System/Library/Fonts/PingFang.ttc",
+                  "/System/Library/Fonts/Hiragino Sans GB.ttc",           "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Geneva.ttf"};
 #else
-  const char *dirs[] = {"/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/TTF/",       "/usr/share/fonts/truetype/noto/", "/usr/share/fonts/noto/",      "/usr/share/fonts/google-noto/",
-                        "/usr/share/fonts/opentype/noto/",   "/usr/share/fonts/noto-cjk/", "/usr/share/fonts/truetype/liberation/", "/usr/share/fonts/liberation-sans/", "/usr/share/fonts/"};
+  const char *dirs[] = {"/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/TTF/",
+                        "/usr/share/fonts/truetype/noto/",   "/usr/share/fonts/noto/",
+                        "/usr/share/fonts/google-noto/",     "/usr/share/fonts/opentype/noto/",
+                        "/usr/share/fonts/noto-cjk/",        "/usr/share/fonts/truetype/liberation/",
+                        "/usr/share/fonts/liberation-sans/", "/usr/share/fonts/"};
   const auto everywhere = [&](std::vector<std::string> &list, std::initializer_list<const char *> names)
   {
     for (const char *name : names)
@@ -135,6 +141,16 @@ char32_t next_code_point(std::string_view text, std::size_t &i) noexcept
 
 struct text_engine_t::impl_t
 {
+  // Finds a string by a view of it, without making one.
+  struct hash_t
+  {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view text) const noexcept
+    {
+      return std::hash<std::string_view>()(text);
+    }
+  };
+
   FT_Library library = nullptr;
   // 0 is the regular font and 1 the bold one, then the fallbacks: loaded when first needed, as one
   // for Chinese is tens of megabytes.
@@ -142,7 +158,8 @@ struct text_engine_t::impl_t
   std::vector<std::string> paths;
   std::vector<bool> tried;
   std::unordered_map<char32_t, std::uint16_t> font_of; // for what neither of the first two has
-  std::unordered_map<std::string, shaped_text_t> shaped;
+  // Regular and bold, then both of them slanted.
+  std::unordered_map<std::string, shaped_text_t, hash_t, std::equal_to<>> shaped[4];
 
   std::unordered_map<std::uint64_t, atlas_glyph_t> glyphs;
   std::vector<std::uint8_t> pixels;
@@ -266,15 +283,16 @@ struct text_engine_t::impl_t
     if (!with || FT_Load_Glyph(with->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0)
       return {};
     auto *slot = with->face->glyph;
-    if ((index & shaped_glyph_t::slanted) && slot->format == FT_GLYPH_FORMAT_OUTLINE)
+    if (slot->format != FT_GLYPH_FORMAT_OUTLINE)
+      return {};
+    if (index & shaped_glyph_t::slanted)
     {
       const FT_Matrix slant{0x10000, 0x3000, 0, 0x10000};
       FT_Outline_Transform(&slot->outline, &slant);
     }
-    if (slot->format != FT_GLYPH_FORMAT_OUTLINE || slot->outline.n_points == 0 || FT_Render_Glyph(slot, FT_RENDER_MODE_SDF) != 0)
-      return {};
-    const int width = int(slot->bitmap.width);
-    const int height = int(slot->bitmap.rows);
+    const auto field = distance_field(slot->outline, spread_texels);
+    const int width = field.width;
+    const int height = field.height;
     if (width == 0 || height == 0 || width >= atlas_extent.width || height >= atlas_extent.height)
       return {};
     // Rows of glyphs with a texel between them, so that filtering never reads a neighbour.
@@ -295,10 +313,10 @@ struct text_engine_t::impl_t
     }
     for (int row = 0; row < height; ++row)
     {
-      const auto *from = slot->bitmap.buffer + std::ptrdiff_t(row) * slot->bitmap.pitch;
+      const auto *from = field.texels.data() + std::ptrdiff_t(row) * width;
       std::copy(from, from + width, pixels.begin() + std::ptrdiff_t(shelf_y + row) * atlas_extent.width + shelf_x);
     }
-    const atlas_glyph_t made{std::uint16_t(shelf_x), std::uint16_t(shelf_y), std::uint16_t(width), std::uint16_t(height), std::int16_t(slot->bitmap_left), std::int16_t(-slot->bitmap_top)};
+    const atlas_glyph_t made{std::uint16_t(shelf_x), std::uint16_t(shelf_y), std::uint16_t(width), std::uint16_t(height), std::int16_t(field.left), std::int16_t(field.top)};
     dirty_top = std::min(dirty_top, shelf_y);
     dirty_bottom = std::max(dirty_bottom, shelf_y + height);
     shelf_x += width + 1;
@@ -320,9 +338,6 @@ std::expected<std::unique_ptr<text_engine_t>, std::string> text_engine_t::create
   auto &impl = *engine->_impl;
   if (FT_Init_FreeType(&impl.library) != 0)
     return std::unexpected("FreeType did not start");
-  FT_Int spread = spread_texels;
-  if (FT_Property_Set(impl.library, "sdf", "spread", &spread) != 0)
-    return std::unexpected("FreeType was built without distance fields");
   const auto paths = font_paths();
   for (const auto *list : {&paths.regular, &paths.bold})
   {
@@ -349,16 +364,16 @@ std::expected<std::unique_ptr<text_engine_t>, std::string> text_engine_t::create
   return engine;
 }
 
-const shaped_text_t &text_engine_t::shape(const std::string &text, bool bold, bool italic)
+const shaped_text_t &text_engine_t::shape(std::string_view text, bool bold, bool italic)
 {
   // A long session passes many names; starting over now and then costs less than keeping an order.
-  if (_impl->shaped.size() > 20000)
-    _impl->shaped.clear();
-  const std::string key = char('0' + (bold ? 1 : 0) + (italic ? 2 : 0)) + text;
-  auto it = _impl->shaped.find(key);
-  if (it == _impl->shaped.end())
+  auto &shaped = _impl->shaped[(bold ? 1 : 0) + (italic ? 2 : 0)];
+  if (shaped.size() > 20000)
+    shaped.clear();
+  auto it = shaped.find(text);
+  if (it == shaped.end())
   {
-    it = _impl->shaped.emplace(key, _impl->shape(text, bold)).first;
+    it = shaped.emplace(text, _impl->shape(std::string(text), bold)).first;
     for (auto &glyph : it->second.glyphs)
       glyph.font |= italic ? shaped_glyph_t::slanted : 0;
   }
