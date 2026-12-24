@@ -69,6 +69,8 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 - A survey's tile of ground is made from its parent's, so they load from the coarsest down. From the map's
   deepest zoom on it also waits for the outlines of the houses, to know a roof from a tree: most scans
   tell only the ground apart.
+- A level of dewfall's tree is thinned to a grid of 2^(level - 9) of the file's steps, so the level for a tile
+  is calculated (`level_of`), never judged by counting points: a scan is close in one place and not in another.
 - dewfall 3c0b3da gives nothing for a branch of its tree with no coarser copy, and no error. So
   `dew_survey.cpp` asks a finer level for the parts of a tile that come back empty.
 

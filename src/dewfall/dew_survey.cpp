@@ -69,6 +69,14 @@ struct mapping_t
   }
 };
 
+// The level of dewfall's tree whose points are at most so far apart. It thins each to a grid, one point
+// to a cell of 2^(level - 9) of the file's own steps (`lod_quantize_mask_width`), however close the scan's
+// points are. To judge that by counting is not possible: the scan is close in one place and not in another.
+int level_of(double apart, double step)
+{
+  return int(std::floor(std::log2(std::max(apart / step, 1.0)))) + 9;
+}
+
 // The classes of the LAS format. What is noise is not a point at all.
 std::optional<sample_kind_t> kind_of(std::uint8_t cls)
 {
@@ -152,8 +160,8 @@ public:
     if (!_classes)
       co_return std::unexpected("the points are not told apart: there is no classification");
 
-    // How far the points reach, and how close they are at a level: the file says neither. So a level
-    // that has enough of them, from the top down.
+    // How far the points reach, which the file does not say. So a level that has enough of them, from
+    // the top down.
     const utm_t low{_info.aabb_min[0], _info.aabb_min[1]};
     const utm_t high{_info.aabb_max[0], _info.aabb_max[1]};
     for (int level = _info.root_lod;; --level)
@@ -163,11 +171,11 @@ public:
         co_return std::unexpected(request.error());
       dew_request_result_t result{};
       dew_request_get_result(request->get(), &result);
-      if (result.point_count == 0 && level <= _info.deepest_lod)
+      if (result.point_count == 0 && level == 0)
         co_return std::unexpected("there are no points");
-      if (result.point_count < 20'000 && level > _info.deepest_lod)
+      if (result.point_count < 20'000 && level > 0)
         continue;
-      learn(result, level);
+      learn(result);
       break;
     }
     co_return {};
@@ -199,7 +207,7 @@ public:
       co_return none;
     const double area = (inside_high.east - inside_low.east) * (inside_high.north - inside_low.north);
     const double apart = std::sqrt(area / double(std::max<std::size_t>(most, 1)));
-    const int level = std::clamp(int(std::floor(std::log2(apart / _spacing))) + _level, std::int32_t(0), _info.root_lod);
+    const int level = std::clamp(level_of(apart, _info.scale), std::int32_t(0), _info.root_lod);
 
     struct part_t
     {
@@ -376,7 +384,7 @@ private:
     return out;
   }
 
-  void learn(const dew_request_result_t &result, int level)
+  void learn(const dew_request_result_t &result)
   {
     _low = {1e300, 1e300};
     _high = {-1e300, -1e300};
@@ -386,8 +394,6 @@ private:
       _low = {std::min(_low.east, p[0]), std::min(_low.north, p[1])};
       _high = {std::max(_high.east, p[0]), std::max(_high.north, p[1])};
     }
-    _level = level;
-    _spacing = std::max(std::sqrt((_high.east - _low.east) * (_high.north - _low.north) / double(result.point_count)), 1e-3);
     _bounds = {{1, 1}, {0, 0}};
     for (int i = 0; i < 9; ++i)
     {
@@ -439,9 +445,6 @@ private:
   int _bright = 0;
   utm_t _low, _high;
   bounds_t _bounds{};
-  // At `_level` the points are so many metres apart, and at each level above it twice as many.
-  int _level = 0;
-  double _spacing = 1;
   std::vector<waiter_t> _waiters;
 };
 } // namespace
