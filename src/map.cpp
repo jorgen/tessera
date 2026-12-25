@@ -87,6 +87,8 @@ struct map_t::impl_t
   };
   std::optional<shown_t> shown;
 
+  std::vector<pinned_t> pinned; // the names along the streets of the last picture
+
   std::vector<placed_tile_t> wanted;
   std::deque<arrival_t> arrived; // built, and not yet sent to the GPU
   // From when a tile is asked for until it is in `tiles`, or may be asked for again.
@@ -380,7 +382,8 @@ struct map_t::impl_t
     std::function<double(world_t)> height;
     if (heights)
       height = [this](world_t world) { return relief->height(world); };
-    const auto labels = place_labels(view, *style, named, *text, height);
+    auto labels = place_labels(view, *style, named, *text, pinned, height);
+    pinned = std::move(labels.pinned);
     if (!labels.plates.empty())
     {
       std::vector<gpu::line_segment_t> segments;

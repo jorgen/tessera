@@ -1,3 +1,5 @@
+#include <cmath>
+
 #include <doctest/doctest.h>
 
 #include "tessera/labels.h"
@@ -91,4 +93,71 @@ TEST_CASE("labels: a shield is upright on its road")
   CHECK(placed.plates.front().line.y0 == placed.plates.front().line.y1);
   for (const auto &glyph : placed.glyphs)
     CHECK(glyph.axis[1] == 0);
+}
+
+TEST_CASE("labels: a street's name stays where it is on the ground while the map is turned, leant and zoomed")
+{
+  auto on = scene();
+  style_t style;
+  style.labels = {look()};
+  style.labels[0].along = true;
+  const std::vector<tile_label_t> labels = {{.style = 0, .text = "Storgata", .points = {{1000, 3000}, {4000, 3400}, {7000, 4100}}}};
+  const std::vector<label_tile_t> tiles = {{labels, {}}};
+  const auto away = [](world_t a, world_t b) { return std::hypot(a.x - b.x, a.y - b.y); };
+
+  // With nothing before it, it is in the middle of the street as the ground has it.
+  const auto first = place_labels(on.view, style, tiles, *on.text);
+  REQUIRE(first.pinned.size() == 1);
+  for (int degrees = 0; degrees < 360; degrees += 15)
+  {
+    CAPTURE(degrees);
+    on.view.bearing = degrees * 0.0174533;
+    on.view.pitch = 0.8;
+    const auto placed = place_labels(on.view, style, tiles, *on.text);
+    REQUIRE(placed.pinned.size() == 1);
+    CHECK(away(placed.pinned[0].at, first.pinned[0].at) < 1e-6);
+    // And that is where its letters are.
+    const auto seen = on.view.project(first.pinned[0].at, 0);
+    const auto &glyphs = placed.glyphs;
+    CHECK(std::hypot((glyphs.front().pen[0] + glyphs.back().pen[0]) / 2 - seen.x, (glyphs.front().pen[1] + glyphs.back().pen[1]) / 2 - seen.y) < 16);
+  }
+
+  // Where it was before is where it is, though a new one would be somewhere else.
+  std::vector<pinned_t> before = {{.text = "Storgata", .at = {2500.0 / tile_units, 3200.0 / tile_units}}};
+  const auto at = before[0].at;
+  for (int step = 0; step < 60; ++step)
+  {
+    CAPTURE(step);
+    on.view.bearing = step * 0.1;
+    on.view.pitch = 0.6 + 0.2 * std::sin(step);
+    on.view.zoom = 0.1 + 0.1 * std::sin(step * 0.3);
+    auto placed = place_labels(on.view, style, tiles, *on.text, before);
+    REQUIRE(placed.pinned.size() == 1);
+    CHECK(away(placed.pinned[0].at, at) < 1e-6);
+    before = std::move(placed.pinned);
+  }
+  // A shield's place is not a name's.
+  before = {{.text = "Storgata", .at = at, .shield = true}};
+  CHECK(away(place_labels(on.view, style, tiles, *on.text, before).pinned.at(0).at, first.pinned[0].at) < 1e-6);
+}
+
+TEST_CASE("labels: whether two streets have room for their names does not depend on which way is up")
+{
+  auto on = scene();
+  style_t style;
+  style.labels = {look()};
+  style.labels[0].along = true;
+  // Side by side, about as far apart as the letters are large.
+  for (const std::int16_t apart : {std::int16_t(200), std::int16_t(420)})
+  {
+    CAPTURE(apart);
+    const std::vector<tile_label_t> labels = {{.style = 0, .text = "ooooo", .points = {{2000, 4096}, {6000, 4096}}},
+                                              {.style = 0, .text = "ppppp", .points = {{2000, std::int16_t(4096 + apart)}, {6000, std::int16_t(4096 + apart)}}}};
+    for (int degrees = 0; degrees < 360; degrees += 5)
+    {
+      CAPTURE(degrees);
+      on.view.bearing = degrees * 0.0174533;
+      CHECK(on.place(style, labels).labels == (apart < 300 ? 1 : 2));
+    }
+  }
 }
