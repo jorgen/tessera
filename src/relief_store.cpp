@@ -47,6 +47,7 @@ relief_store_t::relief_store_t(vio::event_loop_t &loop, gpu::device_t &device, s
 {
   if (terrain)
     _terrain = std::make_unique<terrain_t>(loop, *terrain, pool);
+  _borrows = _terrain && survey && !survey->has_ground();
   // From where all of it is some hundred pixels across. Further away it is as good as level.
   const double across = std::max({_bounds.high.x - _bounds.low.x, _bounds.high.y - _bounds.low.y, 1e-9});
   _first = std::clamp(int(std::floor(-std::log2(across))) - 2, 0, zoom_most);
@@ -171,23 +172,26 @@ vio::detached_task_t relief_store_t::load_ground(tile_id_t tile, std::shared_ptr
   _jobs.start();
   std::shared_ptr<const land_t> land;
   std::string why;
-  if (_terrain && !(measured && parent && all_inside(tile, _bounds)))
+  if (_terrain && (_borrows || !(measured && parent && all_inside(tile, _bounds))))
   {
     if (auto got = co_await _terrain->land(tile, &_cancel))
       land = std::move(*got);
     else
       why = got.error().msg;
   }
+  if (_borrows && measured)
+    parent = nullptr; // each has the ground that the world has at its own zoom
   // A survey does without the rest of the world if it must: it may be read where there is no network.
+  const bool enough = land || (measured && !_borrows);
   std::expected<std::vector<sample_t>, vio::error_t> samples;
-  if (measured && !_stopped)
+  if (measured && enough && !_stopped)
   {
     samples = co_await _survey->sample(tile, relief_margin, ground_samples, &_cancel);
     if (!samples)
       why = samples.error().msg;
   }
   std::shared_ptr<relief_t> made;
-  if (samples && (measured || land) && !_stopped)
+  if (samples && enough && !_stopped)
   {
     made = co_await on_pool<relief_t>(_loop, _pool, [tile, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), parent, footprints, land, bounds = _bounds]
                                       { return std::make_shared<relief_t>(build_relief(tile, *samples, parent.get(), bounds, footprints.get(), land.get())); });
@@ -218,7 +222,7 @@ vio::detached_task_t relief_store_t::load_ground(tile_id_t tile, std::shared_ptr
     {
       release(out);
       _failed.insert(tile);
-      if (!measured)
+      if (!enough)
         ask_later(tile);
     }
     came();
@@ -250,9 +254,17 @@ vio::detached_task_t relief_store_t::load_site(tile_id_t tile)
   {
     ++_raising;
     std::shared_ptr<const land_t> land;
-    if (_terrain && !all_inside(tile, _bounds))
+    if (_terrain && (_borrows || !all_inside(tile, _bounds)))
     {
-      if (auto got = co_await _terrain->land(tile, &_cancel))
+      auto got = co_await _terrain->land(tile, &_cancel);
+      // Without its ground a house would start at the sea.
+      while (!got && _borrows && !_stopped)
+      {
+        (void)co_await vio::sleep(_loop, std::chrono::seconds(2), &_cancel);
+        if (!_stopped)
+          got = co_await _terrain->land(tile, &_cancel);
+      }
+      if (got)
         land = std::move(*got);
     }
     auto samples = co_await _survey->sample(tile, relief_margin, site_samples, &_cancel);

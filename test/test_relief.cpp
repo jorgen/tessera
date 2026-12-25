@@ -306,6 +306,11 @@ struct plain_survey_t final : survey_t
 {
   int asked = 0;
   bool broken = false;
+  bool sorted = true; // whether it knows the ground from the rest
+  [[nodiscard]] bool has_ground() const noexcept override
+  {
+    return sorted;
+  }
   [[nodiscard]] bounds_t bounds() const noexcept override
   {
     const double size = 1.0 / 16384;
@@ -329,6 +334,8 @@ struct plain_survey_t final : survey_t
         sample.z = 160;
         sample.kind = sample_kind_t::building;
       }
+      if (!sorted)
+        sample.kind = sample_kind_t::other;
     }
     co_return out;
   }
@@ -692,6 +699,32 @@ TEST_CASE("map: a survey stands in the world's terrain, and does without it")
                    const world_t place{(oslo.x + 0.5) / 16384, (oslo.y - 1.3) / 16384};
                    if (land)
                      CHECK(map.height(place) == doctest::Approx(slope_at(place)).epsilon(0.002));
+                 });
+  }
+}
+
+TEST_CASE("map: a survey that does not know the ground stands on the world's")
+{
+  // The second time the heights come late: the ground waits for them, and is not the sea's.
+  for (const int failures : {0, 3})
+  {
+    plain_survey_t survey;
+    survey.sorted = false;
+    with_terrain(failures, &survey,
+                 [](vio::event_loop_t &loop, map_t &map, gpu::target_t target, slope_source_t &) -> vio::task_t<void>
+                 {
+                   view_t view{.center = {(oslo.x + 0.5) / 16384, (oslo.y + 0.5) / 16384}, .zoom = 14, .size = {512, 512}};
+                   view.pitch = 0.9;
+                   const auto found = [&](world_t place) { return std::abs(map.height(place) - slope_at(place)) < 2; };
+                   const world_t inside{(oslo.x + 0.1) / 16384, (oslo.y + 0.1) / 16384};
+                   for (int i = 0; i < 1000 && !(found(view.center) && found(inside)); ++i)
+                   {
+                     REQUIRE(map.render(target, view));
+                     (void)co_await vio::sleep(loop, 5ms);
+                   }
+                   // In the open and under the block alike, whatever the points say.
+                   CHECK(map.height(inside) == doctest::Approx(slope_at(inside)).epsilon(0.002));
+                   CHECK(map.height(view.center) == doctest::Approx(slope_at(view.center)).epsilon(0.002));
                  });
   }
 }

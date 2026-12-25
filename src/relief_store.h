@@ -115,6 +115,8 @@ private:
   vio::cancellation_t &_cancel;
   std::function<void()> _changed;
   bounds_t _bounds;
+  // The survey's points are not known to be ground or not, so it stands on the world's.
+  bool _borrows = false;
   // The survey's ground of the first zoom is made on its own, that of the others from their parents'.
   int _first = 0;
   quadtree_t<ground_t> _ground;

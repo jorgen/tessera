@@ -74,8 +74,9 @@ dew convert scan.laz -o scan.dew     # dewfall's own tool
 TESSERA_DEW=scan.dew TESSERA_UTM=32 ./build/tessera_viewer 59.9115 10.7450 15
 ```
 
-The points are to be in metres of a UTM zone north of the equator, `TESSERA_UTM`, and classified: at
-the least, what is ground. `TESSERA_DEW_CREDIT` is whom the viewer thanks for them. The last button
+The points are to be in metres of a UTM zone north of the equator, `TESSERA_UTM`, and best classified: at
+the least, what is ground. If none of them is, as in clouds made of photographs, the houses and trees
+stand on the world's hills instead. `TESSERA_DEW_CREDIT` is whom the viewer thanks for them. The last button
 goes from buildings to the bare points, the hills alone and a level map. Heights from anywhere else
 are a class of your own under `survey_t`. A browser has the world's hills, and no point clouds yet.
 

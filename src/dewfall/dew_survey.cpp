@@ -186,6 +186,11 @@ public:
     return _bounds;
   }
 
+  [[nodiscard]] bool has_ground() const noexcept override
+  {
+    return _has_ground;
+  }
+
   vio::task_t<std::expected<std::vector<sample_t>, vio::error_t>> sample(tile_id_t tile, double margin, std::size_t most, vio::cancellation_t *) override
   {
     // The box round the tile, by its corners and the middles of its sides: those are not straight here.
@@ -393,6 +398,7 @@ private:
       const auto p = value_at<std::array<double, 3>>(result.buffers[0].data, i);
       _low = {std::min(_low.east, p[0]), std::min(_low.north, p[1])};
       _high = {std::max(_high.east, p[0]), std::max(_high.north, p[1])};
+      _has_ground = _has_ground || kind_of(value_at<std::uint8_t>(result.buffers[1].data, i)) == sample_kind_t::ground;
     }
     _bounds = {{1, 1}, {0, 0}};
     for (int i = 0; i < 9; ++i)
@@ -441,6 +447,7 @@ private:
   dew_dataset_info_t _info{};
   bool _classes = false;
   bool _shades = false;
+  bool _has_ground = false;
   int _dark = 0;
   int _bright = 0;
   utm_t _low, _high;

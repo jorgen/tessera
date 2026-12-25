@@ -69,6 +69,8 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 - A survey's tile of ground is made from its parent's, so they load from the coarsest down. From the map's
   deepest zoom on it also waits for the outlines of the houses, to know a roof from a tree: most scans
   tell only the ground apart.
+- One that tells nothing apart (`survey_t::has_ground`, points matched from photographs) stands on the world's
+  ground at every zoom, and waits for it. What is high and in no outline is then a tree, bridges too.
 - A roof (`src/roof.h`) is a few planes through a building's points and a tree of lines that cut its plan between
   them: where two planes meet, or along the walls' directions for a step. It takes nearly all of a scan's points, so
   only `raises_most` tiles of buildings are made at once.

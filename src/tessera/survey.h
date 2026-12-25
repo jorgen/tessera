@@ -47,6 +47,12 @@ public:
   virtual ~survey_t() = default;
   // Where there are points, about. Towards the end of it the ground becomes what it is outside.
   [[nodiscard]] virtual bounds_t bounds() const noexcept = 0;
+  // Whether any points are known to be the ground's. Those that are made of photographs are only the top of all
+  // there is, and nobody told one from another: then the ground is that of the world's heights, if there are any.
+  [[nodiscard]] virtual bool has_ground() const noexcept
+  {
+    return true;
+  }
   // At most about `most` points of a tile and of `margin` of its units round it, spread evenly:
   // fewer are asked for to see it from far away.
   [[nodiscard]] virtual vio::task_t<std::expected<std::vector<sample_t>, vio::error_t>> sample(tile_id_t tile, double margin, std::size_t most, vio::cancellation_t *cancel) = 0;
