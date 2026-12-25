@@ -9,12 +9,12 @@ CmDepLockOption(TESSERA_BUILD_VIEWER [==[ON]==])
 CmDepLockOption(TESSERA_DEWFALL [==[ON]==])
 
 CmDepLocked(dewfall
-    VERSION [==[2997b54]==]
+    VERSION [==[1889b02]==]
     GIT [==[https://github.com/jorgen/dewfall.git]==]
-    COMMIT 2997b5444d7dd461a4107ffe96597691b2c4b932
-    HASH SHA256=d0f66a669ec0b4e628c3c2902ef20fea27b6f0f2d2d83a1907c746d083d306b1
+    COMMIT 1889b020c0151d4bae56224f4d6389a3d5394a36
+    HASH SHA256=b061558fe896538b2a9012964aa70835dddc42196114a30637cac2cdc5f2a625
     DECLARED_BY .
-    REQUESTED_BY [==[.=2997b54]==])
+    REQUESTED_BY [==[.=1889b02]==])
 
 CmDepLocked(doctest
     VERSION [==[v2.4.12]==]

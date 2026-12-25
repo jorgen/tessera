@@ -35,10 +35,10 @@ endif()
 
 # Point clouds, for heights. It is under the AGPL, which this is not: so only where it is asked for.
 if(TESSERA_DEWFALL)
-    CmDepFetchGit(dewfall 2997b54
+    CmDepFetchGit(dewfall 1889b02
         https://github.com/jorgen/dewfall.git
-        2997b5444d7dd461a4107ffe96597691b2c4b932
-        SHA256=d0f66a669ec0b4e628c3c2902ef20fea27b6f0f2d2d83a1907c746d083d306b1)
+        1889b020c0151d4bae56224f4d6389a3d5394a36
+        SHA256=b061558fe896538b2a9012964aa70835dddc42196114a30637cac2cdc5f2a625)
 endif()
 
 # Unpacks and packs for tessera_heights. The map itself does with FreeType's zlib.
