@@ -72,8 +72,11 @@ A vector tile map renderer on vio. `README.md` says what each header is for.
 - One that tells nothing apart (`survey_t::has_ground`, points matched from photographs) stands on the world's
   ground at every zoom, and waits for it. What is high and in no outline is then a tree, bridges too.
 - A roof (`src/roof.h`) is a few planes through a building's points and a tree of lines that cut its plan between
-  them: where two planes meet, or along the walls' directions for a step. It takes nearly all of a scan's points, so
-  only `raises_most` tiles of buildings are made at once.
+  them: where two planes meet, or along the walls' directions for a step. A line cuts only the parts that have a
+  change of plane along it, and then the planes of all parts are chosen together (`choose`): a metre of edge costs
+  as much as some of the roof not fitting, more if it is a step. That is what keeps slivers and slanting cuts out;
+  `edge_cost` and `step_cost` trade them for dormers. It takes nearly all of a scan's points, so only
+  `raises_most` tiles of buildings are made at once.
 - A level of dewfall's tree is thinned to a grid of 2^(level - 9) of the file's steps, so the level for a tile
   is calculated (`level_of`), never judged by counting points: a scan is close in one place and not in another.
 - dewfall 3c0b3da gives nothing for a branch of its tree with no coarser copy, and no error. So

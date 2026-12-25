@@ -257,6 +257,28 @@ TEST_CASE("relief: a roof has the slopes that were measured")
   }
 }
 
+TEST_CASE("relief: a wing with a ridge of its own meets the roof in valleys, and nothing is cut beside them")
+{
+  // One ridge from west to east, and one from its middle to the south.
+  const auto main = [](float, float y) { return 26.0f - std::abs(y - 1080) * 0.06f; };
+  const auto wing = [](float x, float y) { return y < 1080 ? 0.0f : 24.5f - std::abs(x - 1090) * 0.09f; };
+  const auto both = [&](float x, float y) { return std::max(main(x, y), wing(x, y)); };
+  // As uneven as points out of photographs are.
+  const auto made = roofed([&](float x, float y) { return both(x, y) + 0.08f * std::sin(x * 12.9898f + y * 78.233f); });
+  REQUIRE(made.buildings == 1);
+  int corners = 0;
+  for (const auto &v : made.vertices)
+  {
+    if (!is_roof(v))
+      continue;
+    ++corners;
+    CAPTURE(v.x);
+    CAPTURE(v.y);
+    CHECK(std::abs(v.z - both(v.x, v.y)) < 0.5f);
+  }
+  CHECK(corners < 40);
+}
+
 TEST_CASE("relief: a house of two heights has a wall between them")
 {
   const auto made = roofed([](float x, float) { return x < 1080 ? 18.0f : 25.0f; });
