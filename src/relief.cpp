@@ -5,8 +5,11 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <unordered_map>
 
 #include <mapbox/earcut.hpp>
+
+#include "roof.h"
 
 namespace mapbox::util
 {
@@ -504,6 +507,279 @@ bool is_inside(const std::vector<std::vector<corner_t>> &rings, float x, float y
   }
   return inside;
 }
+// Makes the walls and the roof of one building after another.
+class raiser_t
+{
+public:
+  explicit raiser_t(solids_t &out)
+    : _out(out)
+  {
+  }
+
+  // `points` are metres from `corner`. The roof is `lift` over them, and nowhere under `least`.
+  void raise(const std::vector<std::vector<corner_t>> &rings, const std::vector<roof_point_t> &points, std::array<float, 2> corner, double metre, float lift, float least, float floor)
+  {
+    _corner = corner;
+    _metre = metre;
+    _lift = lift;
+    _least = least;
+    _floor = floor;
+    _rings.clear();
+    for (const auto &ring : rings)
+    {
+      auto &to = _rings.emplace_back();
+      for (const auto &p : ring)
+        to.push_back({(p.x - corner[0]) * metre, (p.y - corner[1]) * metre});
+    }
+    _roof = roof_t::fit(_rings, points);
+    if (_roof.high + lift - floor > 500)
+      return;
+    ++_out.buildings;
+    _out.low = std::min(_out.low, floor);
+    cover(rings);
+    walls(rings);
+    steps();
+  }
+
+private:
+  using place_t = std::array<double, 2>;
+
+  [[nodiscard]] float height(int part, place_t at) const
+  {
+    return std::max(float(_roof.height(part, at[0], at[1])) + _lift, _least);
+  }
+
+  std::uint32_t add(place_t at, float z, std::array<std::uint8_t, 4> look)
+  {
+    _out.high = std::max(_out.high, z);
+    _out.vertices.push_back({to_unit(float(at[0] / _metre) + _corner[0]), to_unit(float(at[1] / _metre) + _corner[1]), z, look});
+    return std::uint32_t(_out.vertices.size() - 1);
+  }
+
+  void cover(const std::vector<std::vector<corner_t>> &rings)
+  {
+    std::vector<place_t> places;
+    for (const auto &ring : _rings)
+      places.insert(places.end(), ring.begin(), ring.end());
+    const auto triangles = mapbox::earcut<std::uint32_t>(rings);
+    _made.clear();
+    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3)
+      cover(0, {places[triangles[i]], places[triangles[i + 1]], places[triangles[i + 2]]});
+  }
+
+  // A part of the plan with no corner that goes inwards.
+  void cover(int at, std::vector<place_t> part)
+  {
+    const auto &node = _roof.nodes[std::size_t(at)];
+    if (node.before >= 0)
+    {
+      std::vector<place_t> before, after;
+      for (std::size_t i = 0; i < part.size(); ++i)
+      {
+        const auto &a = part[i];
+        const auto &b = part[(i + 1) % part.size()];
+        const double da = a[0] * node.nx + a[1] * node.ny - node.d;
+        const double db = b[0] * node.nx + b[1] * node.ny - node.d;
+        (da > 0 ? after : before).push_back(a);
+        if ((da > 0) != (db > 0))
+        {
+          const place_t cut{a[0] + (b[0] - a[0]) * da / (da - db), a[1] + (b[1] - a[1]) * da / (da - db)};
+          before.push_back(cut);
+          after.push_back(cut);
+        }
+      }
+      if (before.size() >= 3)
+        cover(node.before, std::move(before));
+      if (after.size() >= 3)
+        cover(node.after, std::move(after));
+      return;
+    }
+    const auto &plane = _roof.planes[std::size_t(node.plane)];
+    const auto look = facing(float(-plane.a), float(-plane.b), 1);
+    _part.clear();
+    for (const auto &p : part)
+    {
+      const auto x = std::uint16_t(to_unit(float(p[0] / _metre) + _corner[0]));
+      const auto y = std::uint16_t(to_unit(float(p[1] / _metre) + _corner[1]));
+      const auto [found, fresh] = _made.try_emplace(std::uint64_t(at) << 32 | std::uint64_t(x) << 16 | y);
+      if (fresh)
+        found->second = add(p, height(at, p), look);
+      if (_part.empty() || (_part.back() != found->second && _part.front() != found->second))
+        _part.push_back(found->second);
+    }
+    for (std::size_t i = 2; i < _part.size(); ++i)
+      _out.indices.insert(_out.indices.end(), {_part[0], _part[i - 1], _part[i]});
+  }
+
+  void wall(place_t a, place_t b, std::array<float, 2> top, std::array<float, 2> bottom, place_t outward)
+  {
+    const auto above = facing(float(outward[0]), float(outward[1]), 0);
+    const auto below = facing(float(outward[0]), float(outward[1]), 0, 0.72f);
+    const auto at = add(a, top[0], above);
+    add(b, top[1], above);
+    add(a, bottom[0], below);
+    add(b, bottom[1], below);
+    for (const std::uint32_t i : {0, 1, 2, 2, 1, 3})
+      _out.indices.push_back(at + i);
+  }
+
+  // Where a line from `from` along `way` crosses those that cut the roof, as parts of `way`.
+  void crossings(place_t from, place_t way, double length)
+  {
+    for (const auto &node : _roof.nodes)
+    {
+      const double slope = way[0] * node.nx + way[1] * node.ny;
+      if (node.before < 0 || std::abs(slope) < 1e-9)
+        continue;
+      if (const double t = (node.d - from[0] * node.nx - from[1] * node.ny) / slope; t > 0 && t < length)
+        _cuts.push_back(t);
+    }
+  }
+
+  void walls(const std::vector<std::vector<corner_t>> &rings)
+  {
+    for (std::size_t r = 0; r < rings.size(); ++r)
+    {
+      const auto &corners = rings[r];
+      double area = 0;
+      for (std::size_t i = 0; i < corners.size(); ++i)
+      {
+        const auto &a = corners[i];
+        const auto &b = corners[(i + 1) % corners.size()];
+        area += double(a.x) * b.y - double(b.x) * a.y;
+      }
+      // Out of the building, which is into a yard.
+      const double outward = (area > 0) == (r == 0) ? 1 : -1;
+      for (std::size_t i = 0; i < corners.size(); ++i)
+      {
+        const auto &a = corners[i];
+        const auto &b = corners[(i + 1) % corners.size()];
+        // No wall where the tile ends in the middle of a building.
+        if ((a.x == b.x && (a.x == 0 || a.x == tile_units)) || (a.y == b.y && (a.y == 0 || a.y == tile_units)))
+          continue;
+        const auto from = _rings[r][i];
+        const auto to = _rings[r][(i + 1) % corners.size()];
+        const double length = std::hypot(to[0] - from[0], to[1] - from[1]);
+        if (length == 0)
+          continue;
+        const place_t way{(to[0] - from[0]) / length, (to[1] - from[1]) / length};
+        const place_t out{way[1] * outward, -way[0] * outward};
+        const auto at = [&](double t) { return place_t{from[0] + way[0] * t, from[1] + way[1] * t}; };
+        const auto part_of = [&](double t) { return _roof.part_at(at(t)[0] - out[0] * 0.02, at(t)[1] - out[1] * 0.02); };
+        _cuts.assign({0});
+        crossings(from, way, length);
+        std::ranges::sort(_cuts);
+        _cuts.push_back(length);
+        for (std::size_t k = 0; k + 1 < _cuts.size();)
+        {
+          const int part = part_of((_cuts[k] + _cuts[k + 1]) * 0.5);
+          std::size_t end = k + 1;
+          while (end + 1 < _cuts.size() && part_of((_cuts[end] + _cuts[end + 1]) * 0.5) == part)
+            ++end;
+          const auto a2 = at(_cuts[k]);
+          const auto b2 = at(_cuts[end]);
+          wall(a2, b2, {height(part, a2), height(part, b2)}, {_floor, _floor}, out);
+          k = end;
+        }
+      }
+    }
+  }
+
+  [[nodiscard]] bool is_in(place_t at) const
+  {
+    bool inside = false;
+    for (const auto &ring : _rings)
+    {
+      for (std::size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+      {
+        if ((ring[i][1] > at[1]) != (ring[j][1] > at[1]) && at[0] < (ring[j][0] - ring[i][0]) * (at[1] - ring[i][1]) / (ring[j][1] - ring[i][1]) + ring[i][0])
+          inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  // The walls inside: where the roof is cut, and one side is higher than the other.
+  void steps()
+  {
+    for (std::size_t n = 0; n < _roof.nodes.size(); ++n)
+    {
+      const auto &node = _roof.nodes[n];
+      if (node.before < 0)
+        continue;
+      const place_t from{node.nx * node.d, node.ny * node.d};
+      const place_t way{-node.ny, node.nx};
+      _cuts.clear();
+      for (const auto &ring : _rings)
+      {
+        for (std::size_t i = 0; i < ring.size(); ++i)
+        {
+          const auto &a = ring[i];
+          const auto &b = ring[(i + 1) % ring.size()];
+          const double da = a[0] * node.nx + a[1] * node.ny - node.d;
+          const double db = b[0] * node.nx + b[1] * node.ny - node.d;
+          if ((da > 0) == (db > 0))
+            continue;
+          const double part = da / (da - db);
+          _cuts.push_back((a[0] + (b[0] - a[0]) * part - from[0]) * way[0] + (a[1] + (b[1] - a[1]) * part - from[1]) * way[1]);
+        }
+      }
+      if (_cuts.size() < 2)
+        continue;
+      const auto [low, high] = std::ranges::minmax(_cuts);
+      const place_t start{from[0] + way[0] * low, from[1] + way[1] * low};
+      for (auto &cut : _cuts)
+        cut -= low;
+      crossings(start, way, high - low);
+      std::ranges::sort(_cuts);
+      for (std::size_t k = 0; k + 1 < _cuts.size(); ++k)
+      {
+        const auto at = [&](double t) { return place_t{start[0] + way[0] * t, start[1] + way[1] * t}; };
+        const auto middle = at((_cuts[k] + _cuts[k + 1]) * 0.5);
+        if (_cuts[k + 1] - _cuts[k] < 0.05 || !reaches(n, middle) || !is_in(middle))
+          continue;
+        const int before = _roof.part_at(middle[0] - node.nx * 0.01, middle[1] - node.ny * 0.01);
+        const int after = _roof.part_at(middle[0] + node.nx * 0.01, middle[1] + node.ny * 0.01);
+        if (before == after)
+          continue;
+        const auto a = at(_cuts[k]);
+        const auto b = at(_cuts[k + 1]);
+        const std::array one{height(before, a), height(before, b)};
+        const std::array other{height(after, a), height(after, b)};
+        if (std::abs(one[0] - other[0]) < 0.05f && std::abs(one[1] - other[1]) < 0.05f)
+          continue;
+        if (one[0] + one[1] > other[0] + other[1])
+          wall(a, b, one, other, {node.nx, node.ny});
+        else
+          wall(a, b, other, one, {-node.nx, -node.ny});
+      }
+    }
+  }
+
+  // Whether that place is in the part that this node cuts.
+  [[nodiscard]] bool reaches(std::size_t node, place_t place) const
+  {
+    std::size_t at = 0;
+    while (at != node && _roof.nodes[at].before >= 0)
+    {
+      const auto &over = _roof.nodes[at];
+      at = std::size_t(place[0] * over.nx + place[1] * over.ny > over.d ? over.after : over.before);
+    }
+    return at == node;
+  }
+
+  solids_t &_out;
+  std::array<float, 2> _corner{};
+  double _metre = 1;
+  float _lift = 0;
+  float _least = 0;
+  float _floor = 0;
+  std::vector<std::vector<place_t>> _rings;
+  roof_t _roof;
+  std::vector<double> _cuts;
+  std::vector<std::uint32_t> _part;
+  std::unordered_map<std::uint64_t, std::uint32_t> _made; // the roof's corners, by part and place
+};
 } // namespace
 
 solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<const sample_t> samples, const bounds_t &bounds, const land_t *land)
@@ -516,7 +792,9 @@ solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<cons
   const edge_t edge(tile, bounds);
   const bins_t bins(samples);
   std::vector<std::vector<corner_t>> rings;
-  std::vector<float> tops;
+  std::vector<roof_point_t> tops;
+  raiser_t raiser(out);
+  const double metre = tile_metres(tile) / tile_units;
   std::uint32_t ring = 0;
   out.low = std::numeric_limits<float>::max();
   out.high = std::numeric_limits<float>::lowest();
@@ -559,7 +837,7 @@ solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<cons
                   if (sure ? sample.kind == sample_kind_t::building : sample.kind != sample_kind_t::ground)
                   {
                     if (is_inside(rings, sample.x, sample.y))
-                      tops.push_back(sample.z);
+                      tops.push_back({float((sample.x - left) * metre), float((sample.y - top) * metre), sample.z});
                   }
                 });
       if (tops.size() >= 3)
@@ -567,58 +845,12 @@ solids_t build_solids(tile_id_t tile, const outlines_t &outlines, std::span<cons
     }
     if (tops.size() < 3)
       continue;
-    // Higher than most of the roof and lower than its chimneys.
-    const auto nth = tops.begin() + std::ptrdiff_t(tops.size() * 7 / 10);
-    std::ranges::nth_element(tops, nth);
     const float middle = ground.at((left + right) * 0.5, (top + bottom) * 0.5);
     const float around = land ? land->at((left + right) * 0.5, (top + bottom) * 0.5) : 0.0f;
     // As far over the ground that is drawn as it was measured to be over the real one.
-    const float roof = std::max(*nth - (around + (middle - around) / in) + middle, base + 2.0f);
+    const float lift = middle - (around + (middle - around) / in);
     const float floor = base - 4; // the ground that is drawn may be lower than this one
-    if (roof - floor > 500)
-      continue;
-    ++out.buildings;
-    out.low = std::min(out.low, floor);
-    out.high = std::max(out.high, roof);
-
-    const auto first = std::uint32_t(out.vertices.size());
-    for (const auto &corners : rings)
-    {
-      for (const auto &p : corners)
-        out.vertices.push_back({p.x, p.y, roof, facing(0, 0, 1)});
-    }
-    for (const auto index : mapbox::earcut<std::uint32_t>(rings))
-      out.indices.push_back(first + index);
-    const float dark = 0.72f;
-    for (std::size_t r = 0; r < rings.size(); ++r)
-    {
-      const auto &corners = rings[r];
-      double area = 0;
-      for (std::size_t i = 0; i < corners.size(); ++i)
-      {
-        const auto &a = corners[i];
-        const auto &b = corners[(i + 1) % corners.size()];
-        area += double(a.x) * b.y - double(b.x) * a.y;
-      }
-      // Out of the building, which is into a yard.
-      const float outward = (area > 0) == (r == 0) ? 1.0f : -1.0f;
-      for (std::size_t i = 0; i < corners.size(); ++i)
-      {
-        const auto &a = corners[i];
-        const auto &b = corners[(i + 1) % corners.size()];
-        const float dx = float(b.x - a.x);
-        const float dy = float(b.y - a.y);
-        // No wall where the tile ends in the middle of a building.
-        if ((dx == 0 && (a.x == 0 || a.x == tile_units)) || (dy == 0 && (a.y == 0 || a.y == tile_units)))
-          continue;
-        const auto at = std::uint32_t(out.vertices.size());
-        const auto above = facing(dy * outward, -dx * outward, 0);
-        const auto below = facing(dy * outward, -dx * outward, 0, dark);
-        out.vertices.insert(out.vertices.end(), {{a.x, a.y, roof, above}, {b.x, b.y, roof, above}, {a.x, a.y, floor, below}, {b.x, b.y, floor, below}});
-        for (const std::uint32_t i2 : {0, 1, 2, 2, 1, 3})
-          out.indices.push_back(at + i2);
-      }
-    }
+    raiser.raise(rings, tops, {left, top}, metre, lift, base + 2, floor);
   }
   if (out.buildings == 0)
     out.low = out.high = 0;

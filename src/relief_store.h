@@ -126,6 +126,7 @@ private:
   std::unordered_map<tile_id_t, int> _times;
   int _loading = 0;  // of the survey's
   int _fetching = 0; // of the others'
+  int _raising = 0;  // sites whose buildings are being made
   height_range_t _heights;
   bool _lacking = false; // whether the frame has ground that is not here, and so is drawn at 0
   // Where height() found the ground of a tile of the deepest zoom, by that tile: a frame asks for

@@ -81,8 +81,8 @@ constexpr double relief_margin = 2.0 * tile_units / relief_t::cells;
 // Whether a tile and what is just round it are so far inside that land_t does not show in it.
 [[nodiscard]] bool all_inside(tile_id_t tile, const bounds_t &bounds) noexcept;
 
-// Buildings with their walls: each outline raised to the height of the points in it. Where a building
-// has no points it is left out.
+// Buildings with their walls: each outline raised to the points in it, with the planes of its roof where
+// there are enough to tell (src/roof.h), and level where not. A building with no points is left out.
 struct solids_t
 {
   std::vector<gpu::solid_vertex_t> vertices;

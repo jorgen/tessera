@@ -20,7 +20,10 @@ constexpr int fetches_most = 24;
 constexpr std::uint64_t bytes_most = 512u << 20;
 // About as many points as a tile has pixels when it is drawn, if a point is some pixels large.
 constexpr std::size_t ground_samples = 60'000;
-constexpr std::size_t site_samples = 400'000;
+// All there are, for most scans: the shape of a roof takes a point or more to the square metre.
+constexpr std::size_t site_samples = 8'000'000;
+// Each is some hundred megabytes while it is being made.
+constexpr int raises_most = 3;
 
 template <typename T>
 vio::task_t<std::shared_ptr<T>> on_pool(vio::event_loop_t &loop, vio::thread_pool_t &pool, std::function<std::shared_ptr<T>()> make)
@@ -238,8 +241,14 @@ vio::detached_task_t relief_store_t::load_site(tile_id_t tile)
       came();
     }
   }
-  if (!_stopped)
+  if (!_stopped && _raising >= raises_most)
   {
+    // The frame after one of those is done asks again, if it is still to be seen.
+    _sites.find(tile)->loading = false;
+  }
+  else if (!_stopped)
+  {
+    ++_raising;
     std::shared_ptr<const land_t> land;
     if (_terrain && !all_inside(tile, _bounds))
     {
@@ -253,6 +262,7 @@ vio::detached_task_t relief_store_t::load_site(tile_id_t tile)
       made = co_await on_pool<solids_t>(_loop, _pool, [tile, outlines, samples = std::make_shared<std::vector<sample_t>>(std::move(*samples)), land, bounds = _bounds]
                                         { return std::make_shared<solids_t>(build_solids(tile, *outlines, *samples, bounds, land.get())); });
     }
+    --_raising;
     if (!_stopped)
     {
       auto &site = *_sites.find(tile);

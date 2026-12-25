@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <vector>
 
@@ -194,6 +195,92 @@ TEST_CASE("relief: what stands in an outline is a building's, and outside it a p
 
   // Nobody measured it: it stays as it is on the map.
   CHECK(build_solids(oslo, house(100, 3000, 300, 3200), samples, everywhere).buildings == 0);
+}
+
+namespace
+{
+// A house 30 metres to a side on level ground of 10, measured about every metre.
+solids_t roofed(const std::function<float(float, float)> &roof)
+{
+  auto samples = plane([](double, double) { return 10.0; });
+  for (float y = 1003; y < 1200; y += 7)
+  {
+    for (float x = 1003; x < 1200; x += 7)
+      samples.push_back({x, y, roof(x, y), sample_kind_t::other});
+  }
+  // A chimney and a tree over a corner, which are of no roof.
+  for (int i = 0; i < 6; ++i)
+  {
+    samples.push_back({1050.0f + float(i % 2), 1050.0f + float(i), 29, sample_kind_t::other});
+    samples.push_back({1195.0f - float(i * 3), 1195.0f - float(i % 3), 31.0f + float(i), sample_kind_t::other});
+  }
+  return build_solids(oslo, house(1000, 1000, 1200, 1200), samples, everywhere);
+}
+
+bool is_roof(const gpu::solid_vertex_t &v)
+{
+  return v.look[2] > 129;
+}
+} // namespace
+
+TEST_CASE("relief: a roof has the slopes that were measured")
+{
+  // A ridge from north to south.
+  const auto gable = [](float x, float) { return 26.0f - std::abs(x - 1100) * 0.06f; };
+  const auto made = roofed(gable);
+  REQUIRE(made.buildings == 1);
+  CHECK(made.high == doctest::Approx(26).epsilon(0.01));
+  bool ridge = false;
+  bool west = false;
+  bool east = false;
+  for (const auto &v : made.vertices)
+  {
+    if (!is_roof(v))
+      continue;
+    CHECK(std::abs(v.z - gable(v.x, v.y)) < 0.3f);
+    ridge = ridge || std::abs(v.x - 1100) <= 2;
+    west = west || v.look[0] < 100;
+    east = east || v.look[0] > 156;
+  }
+  CHECK(ridge);
+  CHECK(west);
+  CHECK(east);
+
+  // Four slopes that meet in a ridge shorter than the house, or in a point.
+  const auto hipped = [](float x, float y) { return 26.0f - std::max(std::abs(x - 1100), std::abs(y - 1100)) * 0.06f; };
+  const auto tent = roofed(hipped);
+  REQUIRE(tent.buildings == 1);
+  for (const auto &v : tent.vertices)
+  {
+    if (is_roof(v))
+      CHECK(std::abs(v.z - hipped(v.x, v.y)) < 0.5f);
+  }
+}
+
+TEST_CASE("relief: a house of two heights has a wall between them")
+{
+  const auto made = roofed([](float x, float) { return x < 1080 ? 18.0f : 25.0f; });
+  REQUIRE(made.buildings == 1);
+  int low = 0;
+  int high = 0;
+  int between = 0;
+  for (const auto &v : made.vertices)
+  {
+    if (is_roof(v))
+    {
+      low += std::abs(v.z - 18) < 0.05f;
+      high += std::abs(v.z - 25) < 0.05f;
+      // It is midway between the last points of one and the first of the other.
+      CHECK((v.x < 1076) <= (v.z < 18.1f));
+      CHECK((v.x > 1077) <= (v.z > 24.9f));
+    }
+    // To the west, over the lower part.
+    else if (std::abs(v.x - 1080) < 5 && v.look[0] < 10)
+      ++between;
+  }
+  CHECK(low >= 4);
+  CHECK(high >= 4);
+  CHECK(between >= 4);
 }
 
 namespace

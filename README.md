@@ -62,8 +62,9 @@ store has to allow the page's address (CORS). `TESSERA_HEIGHTS` may be `s3://` t
 ![Oslo with its hills, buildings and trees](docs/heights.png)
 
 Where there is a point cloud, such as a laser scan from the air, that goes before the world's heights
-and over into them at its end. The buildings of the map are raised to the height of the points in them,
-and trees are the points themselves.
+and over into them at its end. The buildings of the map are raised to the points in them, with the
+slopes and levels of their roofs where there is about a point or more to the square metre, and trees
+are the points themselves.
 [dewfall](https://github.com/jorgen/dewfall) stores the points and is left out unless it is asked for:
 it is under the AGPL, and so is a program that links it, while tessera itself is not.
 
